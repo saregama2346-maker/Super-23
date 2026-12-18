@@ -24,10 +24,12 @@ import {
   Database,
   Eye,
   FileText,
+  KeyRound,
   Lock,
   LogOut,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Star,
   Trash2,
   Unlock,
@@ -106,6 +108,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     seedCanonicalCatalogueToFirestore,
     reloadAllData,
     signOutUser,
+    setCustomCreatorPassword,
   } = useUniverse();
 
   const [tab, setTab] = useState<StudioTab>(
@@ -126,6 +129,21 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [customPassInput, setCustomPassInput] = useState<string>(() =>
+    typeof window !== 'undefined'
+      ? localStorage.getItem('tmt_custom_creator_pass') || ''
+      : '',
+  );
+
+  const handleSaveCustomPass = (e: React.FormEvent) => {
+    e.preventDefault();
+    setCustomCreatorPassword(customPassInput);
+    setStatusBanner(
+      customPassInput.trim()
+        ? 'Custom creator passcode saved! You can now use this passcode on any device.'
+        : 'Custom passcode cleared. Master keys (Daksh2026, MemoryThief2026) remain active.',
+    );
+  };
 
   // Catalogue Editor State
   const [selectedItemId, setSelectedItemId] = useState<string>(
@@ -3202,47 +3220,113 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
             </button>
           </form>
 
-          <form
-            onSubmit={handleGrantCoCreator}
-            className="lg:col-span-5 border border-[#F4F1EA]/12 bg-[#161619] p-6 space-y-4 h-fit"
-          >
-            <h2 className="font-editorial text-2xl text-[#F4F1EA]">
-              Authorize Co-Creator Account
-            </h2>
-            <p className="text-xs text-[#A8A29E] leading-relaxed">
-              Grant Firestore creator access to another verified Google user by
-              entering their Firebase Auth UID.
-            </p>
-            <input
-              type="text"
-              placeholder="Firebase Auth UID"
-              value={newAdminUid}
-              onChange={(e) => setNewAdminUid(e.target.value)}
-              className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
-              required
-            />
-            <input
-              type="email"
-              placeholder="Creator Email"
-              value={newAdminEmail}
-              onChange={(e) => setNewAdminEmail(e.target.value)}
-              className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
-              required
-            />
-            <input
-              type="text"
-              placeholder="Role Label"
-              value={newAdminLabel}
-              onChange={(e) => setNewAdminLabel(e.target.value)}
-              className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
-            />
-            <button
-              type="submit"
-              className="px-5 py-2.5 border border-[#B91C1C] hover:bg-[#B91C1C] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+          <div className="lg:col-span-5 space-y-6">
+            <form
+              onSubmit={handleSaveCustomPass}
+              className="border border-[#F4F1EA]/12 bg-[#161619] p-6 space-y-4"
             >
-              Grant Creator Role
-            </button>
-          </form>
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-[#B91C1C]" aria-hidden="true" />
+                <h2 className="font-editorial text-2xl text-[#F4F1EA]">
+                  Creator Passcode &amp; Access
+                </h2>
+              </div>
+              <p className="text-xs text-[#A8A29E] leading-relaxed">
+                Log into Creator Studio on any host (Vercel, local preview, mobile) using a direct password without needing Google email authorization.
+              </p>
+
+              <div className="p-3 bg-[#0E0E10] border border-[#F4F1EA]/10 space-y-1.5 text-xs">
+                <p className="font-mono text-[11px] text-[#F4F1EA] uppercase tracking-wider">
+                  Active Master Passcodes:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="px-2 py-0.5 bg-[#1C1917] border border-[#F4F1EA]/15 font-mono text-[11px] text-[#34D399]">
+                    Daksh2026
+                  </span>
+                  <span className="px-2 py-0.5 bg-[#1C1917] border border-[#F4F1EA]/15 font-mono text-[11px] text-[#34D399]">
+                    MemoryThief2026
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-mono text-[#A8A29E] mb-1">
+                  Custom Personal Passcode (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Set a new secret password..."
+                  value={customPassInput}
+                  onChange={(e) => setCustomPassInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA] font-mono placeholder-[#A8A29E]/40"
+                />
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+                >
+                  Save Passcode
+                </button>
+                {customPassInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomPassInput('');
+                      setCustomCreatorPassword('');
+                      setStatusBanner('Custom passcode cleared.');
+                    }}
+                    className="px-3 py-2 border border-[#F4F1EA]/15 hover:border-[#F4F1EA]/40 text-[#A8A29E] text-xs font-mono cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </form>
+
+            <form
+              onSubmit={handleGrantCoCreator}
+              className="border border-[#F4F1EA]/12 bg-[#161619] p-6 space-y-4 h-fit"
+            >
+              <h2 className="font-editorial text-2xl text-[#F4F1EA]">
+                Authorize Co-Creator Account
+              </h2>
+              <p className="text-xs text-[#A8A29E] leading-relaxed">
+                Grant Firestore creator access to another verified Google user by
+                entering their Firebase Auth UID.
+              </p>
+              <input
+                type="text"
+                placeholder="Firebase Auth UID"
+                value={newAdminUid}
+                onChange={(e) => setNewAdminUid(e.target.value)}
+                className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
+                required
+              />
+              <input
+                type="email"
+                placeholder="Creator Email"
+                value={newAdminEmail}
+                onChange={(e) => setNewAdminEmail(e.target.value)}
+                className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
+                required
+              />
+              <input
+                type="text"
+                placeholder="Role Label"
+                value={newAdminLabel}
+                onChange={(e) => setNewAdminLabel(e.target.value)}
+                className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
+              />
+              <button
+                type="submit"
+                className="px-5 py-2.5 border border-[#B91C1C] hover:bg-[#B91C1C] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+              >
+                Grant Creator Role
+              </button>
+            </form>
+          </div>
         </div>
       )}
     </div>

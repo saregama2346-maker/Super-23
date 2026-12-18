@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { useUniverse } from '../context/UniverseContext';
+import { ColorfulLogo } from './ColorfulLogo';
 
 interface LayoutProps {
   currentPath: string;
@@ -36,13 +37,14 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Strict 3-zone single-row header */}
       <header className="sticky top-0 z-40 h-16 bg-[#0E0E10]/95 backdrop-blur-md border-b border-[#F4F1EA]/10">
         <div className="max-w-[1320px] mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand Wordmark */}
+          {/* Zone 1: Brand Wordmark with Colorful Logo */}
           <button
             type="button"
             onClick={() => handleLinkClick('/')}
-            className="text-left font-editorial text-xl sm:text-2xl font-semibold tracking-wide text-[#F4F1EA] hover:text-[#F4F1EA]/85 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-2.5 text-left font-editorial text-xl sm:text-2xl font-semibold tracking-wide text-[#F4F1EA] hover:text-[#F4F1EA]/85 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            THE MEMORY THIEF
+            <ColorfulLogo size="sm" animated={false} glow={false} />
+            <span>THE MEMORY THIEF</span>
           </button>
 
           {/* Zone 2: Clean single-line text nav links */}
@@ -146,9 +148,12 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-12">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-8 pb-10 border-b border-[#F4F1EA]/10">
             <div className="md:col-span-5 space-y-3">
-              <p className="font-editorial text-2xl font-semibold text-[#F4F1EA]">
-                THE MEMORY THIEF
-              </p>
+              <div className="flex items-center gap-3">
+                <ColorfulLogo size="sm" animated={false} glow={false} />
+                <p className="font-editorial text-2xl font-semibold text-[#F4F1EA]">
+                  THE MEMORY THIEF
+                </p>
+              </div>
               <p className="text-sm italic font-editorial text-[#A8A29E]">
                 Some memories were never yours.
               </p>

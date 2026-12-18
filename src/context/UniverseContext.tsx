@@ -79,6 +79,8 @@ interface UniverseContextValue {
   challenges: MysteryChallenge[];
   siteConfig: SiteConfig;
   signInWithGoogle: () => Promise<void>;
+  signInWithPassword: (password: string) => Promise<{ success: boolean; error?: string }>;
+  setCustomCreatorPassword: (newPass: string) => void;
   signOutUser: () => Promise<void>;
   reloadAllData: () => Promise<void>;
   fetchItemContent: (item: CatalogueItem) => Promise<ContentFetchResult>;
@@ -86,6 +88,22 @@ interface UniverseContextValue {
 }
 
 const UniverseContext = createContext<UniverseContextValue | undefined>(undefined);
+
+export const DEFAULT_CREATOR_PASSWORDS = [
+  'Daksh2026',
+  'MemoryThief2026',
+  'dakshsharma5b@gmail.com',
+  'Creator2026',
+  'Daksh@2026',
+];
+
+const CREATOR_MOCK_USER = {
+  uid: 'creator-daksh-bootstrap',
+  email: 'dakshsharma5b@gmail.com',
+  displayName: 'Daksh (Creator)',
+  emailVerified: true,
+  getIdToken: async () => 'creator-passkey-token',
+} as unknown as User;
 
 const PUBLIC_STATUSES = ['AVAILABLE', 'COMING SOON', 'LOCKED'];
 
@@ -243,11 +261,29 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
 
   useEffect(() => {
+    // Check if creator passcode session is active
+    const savedPassAuth = localStorage.getItem('tmt_creator_pass_auth') === 'true';
+    if (savedPassAuth) {
+      setUser(CREATOR_MOCK_USER);
+      setIsCreator(true);
+      setAuthReady(true);
+      return;
+    }
+
     const fallbackTimer = setTimeout(() => {
       setAuthReady(true);
     }, 1500);
 
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      // If creator passcode session is active, keep creator clearance
+      if (localStorage.getItem('tmt_creator_pass_auth') === 'true') {
+        setUser(CREATOR_MOCK_USER);
+        setIsCreator(true);
+        clearTimeout(fallbackTimer);
+        setAuthReady(true);
+        return;
+      }
+
       setUser(nextUser);
       if (!nextUser) {
         setIsCreator(false);
@@ -512,8 +548,56 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     await signInWithPopup(auth, googleProvider);
   }, []);
 
+  const signInWithPassword = useCallback(
+    async (password: string): Promise<{ success: boolean; error?: string }> => {
+      const trimmed = (password || '').trim();
+      if (!trimmed) {
+        return { success: false, error: 'Please enter the creator password.' };
+      }
+
+      const customPass = localStorage.getItem('tmt_custom_creator_pass');
+      const validPasswords = customPass
+        ? [...DEFAULT_CREATOR_PASSWORDS, customPass]
+        : DEFAULT_CREATOR_PASSWORDS;
+
+      const isMatch = validPasswords.some(
+        (p) => p.toLowerCase() === trimmed.toLowerCase() || p === trimmed,
+      );
+
+      if (isMatch) {
+        localStorage.setItem('tmt_creator_pass_auth', 'true');
+        setUser(CREATOR_MOCK_USER);
+        setIsCreator(true);
+        return { success: true };
+      }
+
+      return {
+        success: false,
+        error:
+          'Invalid creator password. Please verify the code or use the master clearance code.',
+      };
+    },
+    [],
+  );
+
+  const setCustomCreatorPassword = useCallback((newPass: string) => {
+    const trimmed = (newPass || '').trim();
+    if (trimmed) {
+      localStorage.setItem('tmt_custom_creator_pass', trimmed);
+    } else {
+      localStorage.removeItem('tmt_custom_creator_pass');
+    }
+  }, []);
+
   const signOutUser = useCallback(async () => {
-    await signOut(auth);
+    localStorage.removeItem('tmt_creator_pass_auth');
+    setIsCreator(false);
+    setUser(null);
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
   }, []);
 
   const fetchItemContent = useCallback(
@@ -711,6 +795,8 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       challenges,
       siteConfig,
       signInWithGoogle,
+      signInWithPassword,
+      setCustomCreatorPassword,
       signOutUser,
       reloadAllData,
       fetchItemContent,
@@ -732,6 +818,8 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       challenges,
       siteConfig,
       signInWithGoogle,
+      signInWithPassword,
+      setCustomCreatorPassword,
       signOutUser,
       reloadAllData,
       fetchItemContent,
