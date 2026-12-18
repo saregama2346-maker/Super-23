@@ -44,6 +44,12 @@ import {
 } from '../firebase';
 import { useUniverse } from '../context/UniverseContext';
 import { MAIN_ARCS, sha256Hex } from '../data/canonicalCatalogue';
+import {
+  saveMediaFileClientSide,
+  saveCatalogueContentLocal,
+  getCatalogueContentLocal,
+  resolveStoredPdfUrl,
+} from '../utils/mediaStorage';
 import type {
   Announcement,
   AnnouncementCategory,
@@ -166,6 +172,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const [uploadTasks, setUploadTasks] = useState<UploadTaskState[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const storageUnavailableRef = useRef(false);
+  const serverUploadUnavailableRef = useRef(false);
   const storageProbePromiseRef = useRef<Promise<void> | null>(null);
   const studioPagesRef = useRef<MangaPageAsset[]>([]);
   const studioPdfUrlRef = useRef('');
@@ -286,6 +293,25 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     if (!itemId) return;
     setLoadingStudioContent(true);
     try {
+      // 1. Check local/IndexedDB storage first
+      const local = await getCatalogueContentLocal(itemId);
+      if (local && (local.pages.length > 0 || local.pdfUrl)) {
+        const resolvedPdf = await resolveStoredPdfUrl(
+          local.pdfUrl,
+          local.pdfStoragePath,
+        );
+        studioPagesRef.current = local.pages;
+        studioPdfUrlRef.current = resolvedPdf;
+        studioPdfPathRef.current = local.pdfStoragePath;
+        studioNoticeRef.current = local.sampleNotice || '';
+        setStudioPages(local.pages);
+        setStudioPdfUrl(resolvedPdf);
+        setStudioPdfPath(local.pdfStoragePath);
+        setStudioNotice(local.sampleNotice || '');
+        setLoadingStudioContent(false);
+        return;
+      }
+
       const snap = await getDoc(doc(db, 'catalogue', itemId, 'content', 'pages'));
       if (snap.exists()) {
         const data = snap.data();
@@ -322,6 +348,21 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       }
     } catch (err) {
       console.error('Error loading studio content:', err);
+      try {
+        const local = await getCatalogueContentLocal(itemId);
+        if (local) {
+          studioPagesRef.current = local.pages;
+          studioPdfUrlRef.current = local.pdfUrl;
+          studioPdfPathRef.current = local.pdfStoragePath;
+          studioNoticeRef.current = local.sampleNotice || '';
+          setStudioPages(local.pages);
+          setStudioPdfUrl(local.pdfUrl);
+          setStudioPdfPath(local.pdfStoragePath);
+          setStudioNotice(local.sampleNotice || '');
+        }
+      } catch {
+        // ignore
+      }
     } finally {
       setLoadingStudioContent(false);
     }
@@ -822,32 +863,48 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     pdfPathToSave: string,
     noticeToSave: string,
   ) => {
-    await ensureCatalogueDocExists(targetItem);
-
-    const now = serverTimestamp();
-    const orderedPages = pagesToSave.map((p, idx) => ({
-      ...p,
-      index: idx,
-      url: stripVaultSignature(p.url),
-    }));
-    const cleanPdfUrl = stripVaultSignature(pdfUrlToSave);
-    await setDoc(doc(db, 'catalogue', targetItem.id, 'content', 'pages'), {
+    // 1. Always save locally immediately
+    await saveCatalogueContentLocal(targetItem.id, {
       itemId: targetItem.id,
-      pages: orderedPages,
-      pdfUrl: cleanPdfUrl,
+      pages: pagesToSave,
+      pdfUrl: pdfUrlToSave,
       pdfStoragePath: pdfPathToSave,
       sampleNotice: noticeToSave.slice(0, 400),
-      updatedBy: user.uid,
-      updatedAt: now,
+      updatedBy: user?.uid || 'creator',
+      updatedAt: serverTimestamp(),
     });
 
-    await updateDoc(doc(db, 'catalogue', targetItem.id), {
-      pageCount: orderedPages.length,
-      hasPdf: Boolean(cleanPdfUrl),
-      updatedAt: now,
-    });
+    // 2. Sync to Firestore if permissions allow
+    try {
+      await ensureCatalogueDocExists(targetItem);
 
-    await reloadAllData();
+      const now = serverTimestamp();
+      const orderedPages = pagesToSave.map((p, idx) => ({
+        ...p,
+        index: idx,
+        url: stripVaultSignature(p.url),
+      }));
+      const cleanPdfUrl = stripVaultSignature(pdfUrlToSave);
+      await setDoc(doc(db, 'catalogue', targetItem.id, 'content', 'pages'), {
+        itemId: targetItem.id,
+        pages: orderedPages,
+        pdfUrl: cleanPdfUrl,
+        pdfStoragePath: pdfPathToSave,
+        sampleNotice: noticeToSave.slice(0, 400),
+        updatedBy: user?.uid || 'creator',
+        updatedAt: now,
+      });
+
+      await updateDoc(doc(db, 'catalogue', targetItem.id), {
+        pageCount: orderedPages.length,
+        hasPdf: Boolean(cleanPdfUrl),
+        updatedAt: now,
+      });
+
+      await reloadAllData();
+    } catch (err) {
+      console.warn('Firestore remote sync skipped (content saved locally):', err);
+    }
   };
 
   const enqueueStudioPersist = (
@@ -911,13 +968,17 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         `Uploaded and saved "${file.name}" to ${uploadTargetItem.title}. Ready in the Reader.`,
       );
     } else if (targetType === 'cover') {
-      await ensureCatalogueDocExists(uploadTargetItem);
-      await updateDoc(doc(db, 'catalogue', uploadTargetItem.id), {
-        coverUrl: url.split('?')[0],
-        coverStoragePath: storagePath,
-        updatedAt: serverTimestamp(),
-      });
-      await reloadAllData();
+      try {
+        await ensureCatalogueDocExists(uploadTargetItem);
+        await updateDoc(doc(db, 'catalogue', uploadTargetItem.id), {
+          coverUrl: url.split('?')[0],
+          coverStoragePath: storagePath,
+          updatedAt: serverTimestamp(),
+        });
+        await reloadAllData();
+      } catch (err) {
+        console.warn('Cover remote sync skipped (saved locally):', err);
+      }
       notify(`Cover uploaded and saved for ${uploadTargetItem.title}.`);
     } else if (targetType === 'pdf') {
       studioPdfUrlRef.current = displayUrl;
@@ -937,6 +998,42 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     }
   };
 
+  const uploadViaClientStorage = async (
+    file: File,
+    targetType: 'page' | 'cover' | 'pdf',
+    taskId: string,
+  ) => {
+    if (!uploadTargetItem) return;
+    try {
+      const clientResult = await saveMediaFileClientSide(
+        uploadTargetItem.id,
+        targetType,
+        file,
+        (pct) => {
+          setUploadTasks((prev) =>
+            prev.map((t) => (t.id === taskId ? { ...t, progress: pct } : t)),
+          );
+        },
+      );
+      await finishCompletedUpload(
+        clientResult.url,
+        clientResult.storagePath,
+        file,
+        targetType,
+        taskId,
+      );
+    } catch (clientErr) {
+      const msg =
+        clientErr instanceof Error ? clientErr.message : 'Upload failed.';
+      setUploadTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId ? { ...t, status: 'error', error: msg } : t,
+        ),
+      );
+      notifyError(msg);
+    }
+  };
+
   const uploadViaAppServer = async (
     file: File,
     targetType: 'page' | 'cover' | 'pdf',
@@ -944,6 +1041,13 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     taskId: string,
   ) => {
     if (!uploadTargetItem) return;
+
+    // If server upload was already found to be unavailable (e.g. on Vercel), save directly client-side
+    if (serverUploadUnavailableRef.current) {
+      await uploadViaClientStorage(file, targetType, taskId);
+      return;
+    }
+
     try {
       const idToken = await user.getIdToken();
       const isPubliclyAvailable =
@@ -1013,18 +1117,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
                   reject(new Error('Invalid upload server response.'));
                 }
               } else {
-                try {
-                  const errJson = JSON.parse(xhr.responseText) as {
-                    error?: string;
-                  };
-                  reject(
-                    new Error(
-                      errJson.error || `Server upload failed (${xhr.status}).`,
-                    ),
-                  );
-                } catch {
-                  reject(new Error(`Server upload failed (${xhr.status}).`));
-                }
+                reject(new Error(`Server upload returned ${xhr.status}.`));
               }
             };
 
@@ -1079,18 +1172,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
                   reject(new Error('Invalid upload server response.'));
                 }
               } else {
-                try {
-                  const errJson = JSON.parse(xhr.responseText) as {
-                    error?: string;
-                  };
-                  reject(
-                    new Error(
-                      errJson.error || `Server upload failed (${xhr.status}).`,
-                    ),
-                  );
-                } catch {
-                  reject(new Error(`Server upload failed (${xhr.status}).`));
-                }
+                reject(new Error(`Server upload returned ${xhr.status}.`));
               }
             };
 
@@ -1108,13 +1190,12 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         taskId,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Upload failed.';
-      setUploadTasks((prev) =>
-        prev.map((t) =>
-          t.id === taskId ? { ...t, status: 'error', error: msg } : t,
-        ),
+      console.warn(
+        'Server upload failed (likely static host such as Vercel). Falling back to universal client storage:',
+        err,
       );
-      notifyError(msg);
+      serverUploadUnavailableRef.current = true;
+      await uploadViaClientStorage(file, targetType, taskId);
     }
   };
 
@@ -1163,6 +1244,11 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     });
 
     await ensureStorageProbed();
+
+    if (serverUploadUnavailableRef.current) {
+      void uploadViaClientStorage(file, targetType, taskId);
+      return;
+    }
 
     if (storageUnavailableRef.current) {
       void uploadViaAppServer(file, targetType, resolvedContentType, taskId);

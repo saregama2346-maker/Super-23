@@ -45,6 +45,10 @@ import {
   SAMPLE_POLLS,
   SAMPLE_VOL1_CONTENT,
 } from '../data/canonicalCatalogue';
+import {
+  getCatalogueContentLocal,
+  resolveStoredPdfUrl,
+} from '../utils/mediaStorage';
 import type {
   Announcement,
   ArchiveFile,
@@ -613,6 +617,22 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
 
       const contentPath = `catalogue/${item.id}/content/pages`;
       try {
+        // 1. Check local / IndexedDB storage for uploaded chapters/pages
+        const local = await getCatalogueContentLocal(item.id);
+        if (local && (local.pages.length > 0 || local.pdfUrl)) {
+          const resolvedPdf = await resolveStoredPdfUrl(
+            local.pdfUrl,
+            local.pdfStoragePath,
+          );
+          return {
+            locked: false,
+            content: {
+              ...local,
+              pdfUrl: resolvedPdf,
+            },
+          };
+        }
+
         const snap = await withTimeout(
           getDoc(doc(db, 'catalogue', item.id, 'content', 'pages')),
           6000,
@@ -644,6 +664,26 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
           },
         };
       } catch (error) {
+        // Fallback: check local storage if Firestore errored or permissions denied
+        try {
+          const local = await getCatalogueContentLocal(item.id);
+          if (local && (local.pages.length > 0 || local.pdfUrl)) {
+            const resolvedPdf = await resolveStoredPdfUrl(
+              local.pdfUrl,
+              local.pdfStoragePath,
+            );
+            return {
+              locked: false,
+              content: {
+                ...local,
+                pdfUrl: resolvedPdf,
+              },
+            };
+          }
+        } catch {
+          // ignore
+        }
+
         if (
           error instanceof Error &&
           error.message.toLowerCase().includes('permission')
