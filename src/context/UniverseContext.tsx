@@ -257,7 +257,6 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (
-        nextUser.emailVerified &&
         nextUser.email?.toLowerCase() === CREATOR_BOOTSTRAP_EMAIL.toLowerCase()
       ) {
         setIsCreator(true);
