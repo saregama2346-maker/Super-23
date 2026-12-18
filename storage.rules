@@ -1,0 +1,50 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isCreator() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'dakshsharma5b@gmail.com';
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null
+        && request.resource.size <= 25 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+    }
+
+    function isValidPdfUpload() {
+      return request.resource != null
+        && request.resource.size <= 80 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+    }
+
+    function isValidMediaUpload() {
+      return isValidImageUpload() || isValidPdfUpload();
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Publicly published manga pages, covers, posters, and PDFs (only placed here for AVAILABLE releases)
+    match /published/{itemId}/{allSubPaths=**} {
+      allow read: if true;
+      allow write: if isCreator() && (request.resource == null || isValidMediaUpload());
+    }
+
+    // Publicly visible catalogue covers and posters
+    match /covers/{itemId}/{fileName} {
+      allow read: if true;
+      allow write: if isCreator() && (request.resource == null || isValidImageUpload());
+    }
+
+    // Private vault for DRAFT, PRIVATE, LOCKED, or COMING SOON pages and PDFs (strictly creator-only)
+    match /vault/{itemId}/{allSubPaths=**} {
+      allow read: if isCreator();
+      allow write: if isCreator() && (request.resource == null || isValidMediaUpload());
+    }
+  }
+}

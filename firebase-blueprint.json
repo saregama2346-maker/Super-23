@@ -1,0 +1,393 @@
+{
+  "entities": {
+    "CatalogueItem": {
+      "title": "CatalogueItem",
+      "description": "Publicly indexable metadata for a manga volume, spin-off, one-shot, OVA, special, or archive book.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["volume", "spinoff", "oneshot", "ova", "archive"], "maxLength": 24 },
+        "number": { "type": "number" },
+        "arcNumber": { "type": "number" },
+        "arcTitle": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2500 },
+        "status": { "type": "string", "enum": ["LOCKED", "COMING SOON", "AVAILABLE", "DRAFT", "PRIVATE"], "maxLength": 20 },
+        "isPublished": { "type": "boolean" },
+        "isSample": { "type": "boolean" },
+        "coverUrl": { "type": "string", "maxLength": 1200 },
+        "coverStoragePath": { "type": "string", "maxLength": 500 },
+        "releaseDate": { "type": "string", "maxLength": 40 },
+        "scheduledAt": { "type": "string", "maxLength": 40 },
+        "pageCount": { "type": "number" },
+        "hasPdf": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "category",
+        "number",
+        "arcNumber",
+        "arcTitle",
+        "title",
+        "description",
+        "status",
+        "isPublished",
+        "isSample",
+        "coverUrl",
+        "releaseDate",
+        "pageCount",
+        "hasPdf",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CatalogueContent": {
+      "title": "CatalogueContent",
+      "description": "Protected manga page URLs and PDF edition links, accessible to the public only when parent item is AVAILABLE and published.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pages": { "type": "array", "description": "Ordered list of page objects (max 300 pages)." },
+        "pdfUrl": { "type": "string", "maxLength": 1200 },
+        "pdfStoragePath": { "type": "string", "maxLength": 500 },
+        "sampleNotice": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemId", "pages", "pdfUrl", "pdfStoragePath", "sampleNotice", "updatedBy", "updatedAt"]
+    },
+    "CharacterProfile": {
+      "title": "CharacterProfile",
+      "description": "Character dossier profile with spoiler protection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "designation": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 120 },
+        "affiliation": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "spoilerWarning": { "type": "boolean" },
+        "spoilerDetails": { "type": "string", "maxLength": 2500 },
+        "imageUrl": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["LOCKED", "COMING SOON", "AVAILABLE", "DRAFT", "PRIVATE"], "maxLength": 20 },
+        "isPublished": { "type": "boolean" },
+        "isSample": { "type": "boolean" },
+        "order": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "designation",
+        "role",
+        "affiliation",
+        "summary",
+        "spoilerWarning",
+        "spoilerDetails",
+        "imageUrl",
+        "status",
+        "isPublished",
+        "isSample",
+        "order",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArchiveFile": {
+      "title": "ArchiveFile",
+      "description": "Mnemosyne Classified Archive record (subject file, evidence, timeline, location, or classified document).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "enum": ["subject", "evidence", "timeline", "location", "document"], "maxLength": 24 },
+        "title": { "type": "string", "maxLength": 160 },
+        "dateLabel": { "type": "string", "maxLength": 64 },
+        "classification": { "type": "string", "enum": ["DECLASSIFIED", "REDACTED", "EYES ONLY"], "maxLength": 24 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "details": { "type": "string", "maxLength": 4000 },
+        "imageUrl": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["LOCKED", "COMING SOON", "AVAILABLE", "DRAFT", "PRIVATE"], "maxLength": 20 },
+        "isPublished": { "type": "boolean" },
+        "isSample": { "type": "boolean" },
+        "order": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "code",
+        "category",
+        "title",
+        "dateLabel",
+        "classification",
+        "summary",
+        "details",
+        "imageUrl",
+        "status",
+        "isPublished",
+        "isSample",
+        "order",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Newsroom announcement, release schedule update, or official notice.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["RELEASE", "ANNOUNCEMENT", "PRODUCTION", "EVENT"], "maxLength": 24 },
+        "title": { "type": "string", "maxLength": 180 },
+        "excerpt": { "type": "string", "maxLength": 500 },
+        "body": { "type": "string", "maxLength": 5000 },
+        "releaseDate": { "type": "string", "maxLength": 40 },
+        "isPinned": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "category",
+        "title",
+        "excerpt",
+        "body",
+        "releaseDate",
+        "isPinned",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReaderTheory": {
+      "title": "ReaderTheory",
+      "description": "Reader theory or feedback submitted in the Reader Zone.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["THEORY", "FEEDBACK"], "maxLength": 20 },
+        "relatedVolume": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "hasSpoilers": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorName",
+        "category",
+        "relatedVolume",
+        "title",
+        "body",
+        "hasSpoilers",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReaderPoll": {
+      "title": "ReaderPoll",
+      "description": "Community poll in the Reader Zone with bounded options and atomic vote counts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "question": { "type": "string", "maxLength": 240 },
+        "options": { "type": "array", "description": "Up to 6 poll option objects ({ id, label })." },
+        "voteCounts": { "type": "object", "description": "Map of optionId to integer vote count." },
+        "totalVotes": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "question",
+        "options",
+        "voteCounts",
+        "totalVotes",
+        "isActive",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PollVote": {
+      "title": "PollVote",
+      "description": "Single vote cast by an authenticated user on a poll.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "optionId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "optionId", "createdAt"]
+    },
+    "MysteryChallenge": {
+      "title": "MysteryChallenge",
+      "description": "Reader Zone mystery challenge with hashed verification string.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 160 },
+        "prompt": { "type": "string", "maxLength": 2000 },
+        "hint": { "type": "string", "maxLength": 500 },
+        "answerHash": { "type": "string", "maxLength": 128 },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "code",
+        "title",
+        "prompt",
+        "hint",
+        "answerHash",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Global site configuration including editable creator pen name and about statement.",
+      "type": "object",
+      "properties": {
+        "creatorPenName": { "type": "string", "maxLength": 100 },
+        "creatorRole": { "type": "string", "maxLength": 120 },
+        "creatorBio": { "type": "string", "maxLength": 3000 },
+        "creatorStatement": { "type": "string", "maxLength": 2000 },
+        "publisherImprint": { "type": "string", "maxLength": 120 },
+        "featuredVolumeId": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "creatorPenName",
+        "creatorRole",
+        "creatorBio",
+        "creatorStatement",
+        "publisherImprint",
+        "featuredVolumeId",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "EditionRating": {
+      "title": "EditionRating",
+      "description": "Verified reader 1-5 star rating and optional comment for a catalogue edition.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 400 },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "itemId",
+        "userId",
+        "authorName",
+        "rating",
+        "comment",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Creator/administrator authorization record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "label": { "type": "string", "maxLength": 80 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "label", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/catalogue/{itemId}": {
+      "schema": { "$ref": "#/entities/CatalogueItem" },
+      "description": "All 38 main volumes, 8 spin-offs, 10 one-shots, 6 OVAs/specials, and 3 archive books."
+    },
+    "/catalogue/{itemId}/content/{docId}": {
+      "schema": { "$ref": "#/entities/CatalogueContent" },
+      "description": "Manga pages and PDF edition URLs; locked unless parent status is AVAILABLE and published."
+    },
+    "/characters/{charId}": {
+      "schema": { "$ref": "#/entities/CharacterProfile" },
+      "description": "Character profiles with optional spoiler warnings."
+    },
+    "/archiveFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/ArchiveFile" },
+      "description": "Mnemosyne Classified Archive records."
+    },
+    "/announcements/{postId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Newsroom announcements and release updates."
+    },
+    "/readerTheories/{theoryId}": {
+      "schema": { "$ref": "#/entities/ReaderTheory" },
+      "description": "Reader theories and feedback submissions."
+    },
+    "/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/ReaderPoll" },
+      "description": "Reader Zone community polls."
+    },
+    "/polls/{pollId}/votes/{uid}": {
+      "schema": { "$ref": "#/entities/PollVote" },
+      "description": "Individual voter records enforcing one vote per verified user."
+    },
+    "/challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/MysteryChallenge" },
+      "description": "Reader Zone mystery challenges."
+    },
+    "/editionRatings/{ratingId}": {
+      "schema": { "$ref": "#/entities/EditionRating" },
+      "description": "Verified reader 1-5 star ratings for available manga editions."
+    },
+    "/siteConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Universe settings and editable creator pen name."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Creator/admin RBAC records."
+    }
+  }
+}

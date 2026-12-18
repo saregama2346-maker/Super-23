@@ -1,0 +1,6 @@
+{
+  "name": "THE MEMORY THIEF — Official Manga Universe",
+  "description": "Official manga publishing universe for THE MEMORY THIEF. Explore 38 volumes across 5 arcs, read right-to-left releases, inspect the Mnemosyne Archive, and track official dispatches.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
