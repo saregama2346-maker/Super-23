@@ -49,6 +49,9 @@ import {
   saveCatalogueContentLocal,
   getCatalogueContentLocal,
   resolveStoredPdfUrl,
+  upsertLocalRecord,
+  deleteLocalRecord,
+  saveSiteConfigLocal,
 } from '../utils/mediaStorage';
 import type {
   Announcement,
@@ -114,8 +117,9 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     seedCanonicalCatalogueToFirestore,
     reloadAllData,
     signOutUser,
-    setCustomCreatorPassword,
   } = useUniverse();
+
+  const isPasswordSession = Boolean(user && user.uid === 'creator-daksh-bootstrap');
 
   const [tab, setTab] = useState<StudioTab>(
     ([
@@ -135,21 +139,6 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
-  const [customPassInput, setCustomPassInput] = useState<string>(() =>
-    typeof window !== 'undefined'
-      ? localStorage.getItem('tmt_custom_creator_pass') || ''
-      : '',
-  );
-
-  const handleSaveCustomPass = (e: React.FormEvent) => {
-    e.preventDefault();
-    setCustomCreatorPassword(customPassInput);
-    setStatusBanner(
-      customPassInput.trim()
-        ? 'Custom creator passcode saved! You can now use this passcode on any device.'
-        : 'Custom passcode cleared. Master keys (Daksh2026, MemoryThief2026) remain active.',
-    );
-  };
 
   // Catalogue Editor State
   const [selectedItemId, setSelectedItemId] = useState<string>(
@@ -181,6 +170,8 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const persistChainRef = useRef<Promise<void>>(Promise.resolve());
   const pageInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
+  const editCoverInputRef = useRef<HTMLInputElement>(null);
+  const charPortraitInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
 
   // Character Editor State
@@ -430,11 +421,12 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       const serverItems: Record<string, EditionMetricSummary> = {};
       const serverRatings: EditionRating[] = [];
 
-      try {
-        const token = await user.getIdToken();
-        const res = await fetch('/api/metrics/creator', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+      if (!isPasswordSession) {
+        try {
+          const token = await user.getIdToken();
+          const res = await fetch('/api/metrics/creator', {
+            headers: { Authorization: `Bearer ${token}` },
+          });
         if (res.ok) {
           const data = (await res.json()) as {
             items?: Record<string, EditionMetricSummary>;
@@ -462,8 +454,9 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
             });
           }
         }
-      } catch {
-        // Non-fatal server metrics error
+        } catch {
+          // Non-fatal server metrics error
+        }
       }
 
       const firestoreRatings: EditionRating[] = [];
@@ -625,55 +618,66 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     }
 
     const cleanId = editItem.id.replace(/[^a-zA-Z0-9_-]/g, '-');
-    const now = serverTimestamp();
+    const isDataCover = Boolean(editItem.coverUrl?.startsWith('data:'));
+    const fullItem: CatalogueItem = {
+      id: cleanId,
+      category: editItem.category,
+      number: Number(editItem.number) || 0,
+      arcNumber: Number(editItem.arcNumber) || 0,
+      arcTitle: editItem.arcTitle.slice(0, 120),
+      title: editItem.title.trim().slice(0, 160),
+      subtitle: (editItem.subtitle || '').slice(0, 200),
+      description: editItem.description.slice(0, 2500),
+      status: editItem.status,
+      isPublished: Boolean(editItem.isPublished),
+      isSample: Boolean(editItem.isSample),
+      coverUrl: editItem.coverUrl || '',
+      coverStoragePath: (editItem.coverStoragePath || '').slice(0, 500),
+      releaseDate: (editItem.releaseDate || 'TBA').slice(0, 40),
+      scheduledAt: (editItem.scheduledAt || '').slice(0, 40),
+      pageCount: Number(editItem.pageCount) || 0,
+      hasPdf: Boolean(editItem.hasPdf),
+      createdBy: editItem.createdBy || user.uid,
+    };
 
     try {
-      const existingSnap = await getDoc(doc(db, 'catalogue', cleanId));
-      const payload = {
-        id: cleanId,
-        category: editItem.category,
-        number: Number(editItem.number) || 0,
-        arcNumber: Number(editItem.arcNumber) || 0,
-        arcTitle: editItem.arcTitle.slice(0, 120),
-        title: editItem.title.trim().slice(0, 160),
-        subtitle: (editItem.subtitle || '').slice(0, 200),
-        description: editItem.description.slice(0, 2500),
-        status: editItem.status,
-        isPublished: Boolean(editItem.isPublished),
-        isSample: Boolean(editItem.isSample),
-        coverUrl: (editItem.coverUrl || '').slice(0, 1200),
-        coverStoragePath: (editItem.coverStoragePath || '').slice(0, 500),
-        releaseDate: (editItem.releaseDate || 'TBA').slice(0, 40),
-        scheduledAt: (editItem.scheduledAt || '').slice(0, 40),
-        pageCount: Number(editItem.pageCount) || 0,
-        hasPdf: Boolean(editItem.hasPdf),
-        updatedAt: now,
-      };
+      // 1. Always save locally (supports full-resolution data URL covers)
+      await upsertLocalRecord('catalogue', fullItem);
 
-      if (existingSnap.exists()) {
-        await updateDoc(doc(db, 'catalogue', cleanId), payload);
-      } else {
-        await setDoc(doc(db, 'catalogue', cleanId), {
-          ...payload,
-          createdBy: user.uid,
-          createdAt: now,
-        });
-      }
-
-      if (payload.isPublished && payload.status === 'AVAILABLE') {
-        await promoteVaultMediaIfNeeded(cleanId);
+      // 2. Sync to Cloud Firestore when using verified Firebase Auth session
+      if (!isPasswordSession) {
+        try {
+          const now = serverTimestamp();
+          const existingSnap = await getDoc(doc(db, 'catalogue', cleanId));
+          const firestorePayload = {
+            ...fullItem,
+            coverUrl: isDataCover ? '' : fullItem.coverUrl.slice(0, 1200),
+            updatedAt: now,
+          };
+          if (existingSnap.exists()) {
+            await updateDoc(doc(db, 'catalogue', cleanId), firestorePayload);
+          } else {
+            await setDoc(doc(db, 'catalogue', cleanId), {
+              ...firestorePayload,
+              createdBy: user.uid,
+              createdAt: now,
+            });
+          }
+          if (fullItem.isPublished && fullItem.status === 'AVAILABLE') {
+            await promoteVaultMediaIfNeeded(cleanId);
+          }
+        } catch (err) {
+          console.warn('Firestore sync skipped (saved locally):', err);
+        }
       }
 
       setNewItemMode(false);
       setSelectedItemId(cleanId);
+      setEditItem(fullItem);
       await reloadAllData();
-      notify(`Saved "${payload.title}" to Cloud Firestore.`);
+      notify(`Saved "${fullItem.title}".`);
     } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.WRITE, `catalogue/${cleanId}`);
-      } catch (wrapped) {
-        notifyError(wrapped instanceof Error ? wrapped.message : 'Save failed.');
-      }
+      notifyError(err instanceof Error ? err.message : 'Save failed.');
     }
   };
 
@@ -737,21 +741,31 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     nextPublished: boolean,
   ) => {
     try {
-      const existingSnap = await getDoc(doc(db, 'catalogue', item.id));
-      if (!existingSnap.exists()) {
-        notifyError(
-          'Please click "Sync Canonical Catalogue to Firestore" first before modifying individual items.',
-        );
-        return;
-      }
-      await updateDoc(doc(db, 'catalogue', item.id), {
+      const updatedItem: CatalogueItem = {
+        ...item,
         status: nextStatus,
         isPublished: nextPublished,
-        updatedAt: serverTimestamp(),
-      });
-      if (nextPublished && nextStatus === 'AVAILABLE') {
-        await promoteVaultMediaIfNeeded(item.id);
+      };
+      await upsertLocalRecord('catalogue', updatedItem);
+
+      if (!isPasswordSession) {
+        try {
+          const existingSnap = await getDoc(doc(db, 'catalogue', item.id));
+          if (existingSnap.exists()) {
+            await updateDoc(doc(db, 'catalogue', item.id), {
+              status: nextStatus,
+              isPublished: nextPublished,
+              updatedAt: serverTimestamp(),
+            });
+            if (nextPublished && nextStatus === 'AVAILABLE') {
+              await promoteVaultMediaIfNeeded(item.id);
+            }
+          }
+        } catch (err) {
+          console.warn('Firestore status sync skipped (saved locally):', err);
+        }
       }
+
       await reloadAllData();
       notify(`Updated ${item.title} → ${nextStatus} (${nextPublished ? 'Published' : 'Unpublished'}).`);
     } catch (err) {
@@ -761,10 +775,17 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
 
   const handleDeleteCatalogueItem = async (itemId: string) => {
     try {
-      await deleteDoc(doc(db, 'catalogue', itemId));
+      await deleteLocalRecord('catalogue', itemId);
+      if (!isPasswordSession) {
+        try {
+          await deleteDoc(doc(db, 'catalogue', itemId));
+        } catch (err) {
+          console.warn('Firestore delete skipped (deleted locally):', err);
+        }
+      }
       setConfirmDeleteId(null);
       await reloadAllData();
-      notify(`Deleted item ${itemId} from Firestore.`);
+      notify(`Deleted entry ${itemId}.`);
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Delete failed.');
     }
@@ -968,17 +989,29 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         `Uploaded and saved "${file.name}" to ${uploadTargetItem.title}. Ready in the Reader.`,
       );
     } else if (targetType === 'cover') {
-      try {
-        await ensureCatalogueDocExists(uploadTargetItem);
-        await updateDoc(doc(db, 'catalogue', uploadTargetItem.id), {
-          coverUrl: url.split('?')[0],
-          coverStoragePath: storagePath,
-          updatedAt: serverTimestamp(),
-        });
-        await reloadAllData();
-      } catch (err) {
-        console.warn('Cover remote sync skipped (saved locally):', err);
+      const cleanCoverUrl = url.startsWith('data:') ? url : url.split('?')[0];
+      const updatedItem: CatalogueItem = {
+        ...uploadTargetItem,
+        coverUrl: cleanCoverUrl,
+        coverStoragePath: storagePath,
+      };
+      await upsertLocalRecord('catalogue', updatedItem);
+      if (editItem && editItem.id === uploadTargetItem.id) {
+        setEditItem(updatedItem);
       }
+      if (!isPasswordSession && !cleanCoverUrl.startsWith('data:')) {
+        try {
+          await ensureCatalogueDocExists(uploadTargetItem);
+          await updateDoc(doc(db, 'catalogue', uploadTargetItem.id), {
+            coverUrl: cleanCoverUrl.slice(0, 1200),
+            coverStoragePath: storagePath,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Cover remote sync skipped (saved locally):', err);
+        }
+      }
+      await reloadAllData();
       notify(`Cover uploaded and saved for ${uploadTargetItem.title}.`);
     } else if (targetType === 'pdf') {
       studioPdfUrlRef.current = displayUrl;
@@ -992,6 +1025,11 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         storagePath,
         studioNoticeRef.current,
       );
+      await upsertLocalRecord('catalogue', {
+        ...uploadTargetItem,
+        hasPdf: true,
+      });
+      await reloadAllData();
       notify(
         `PDF edition uploaded and saved for ${uploadTargetItem.title}. Ready in the Reader.`,
       );
@@ -1243,12 +1281,12 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       ];
     });
 
-    await ensureStorageProbed();
-
-    if (serverUploadUnavailableRef.current) {
+    if (isPasswordSession || serverUploadUnavailableRef.current) {
       void uploadViaClientStorage(file, targetType, taskId);
       return;
     }
+
+    await ensureStorageProbed();
 
     if (storageUnavailableRef.current) {
       void uploadViaAppServer(file, targetType, resolvedContentType, taskId);
@@ -1383,36 +1421,87 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   // ------------------------------------------------------------------
   // Characters, Archive, Newsroom, Polls, Challenges, About Handlers
   // ------------------------------------------------------------------
+  const handleUploadEditCover = async (file: File) => {
+    if (!editItem) return;
+    const validType = await inferMediaContentType(file, 'cover');
+    if (!validType) {
+      notifyError('Unsupported cover image format. Allowed: JPG, JPEG, PNG, WEBP.');
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      notifyError(`Cover image exceeds 25MB limit: ${file.name}`);
+      return;
+    }
+    try {
+      const saved = await saveMediaFileClientSide(editItem.id, 'cover', file);
+      const updatedItem: CatalogueItem = {
+        ...editItem,
+        coverUrl: saved.url,
+        coverStoragePath: saved.storagePath,
+      };
+      setEditItem(updatedItem);
+      await upsertLocalRecord('catalogue', updatedItem);
+      await reloadAllData();
+      notify(`Cover uploaded and saved for "${editItem.title || editItem.id}".`);
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : 'Cover upload failed.');
+    }
+  };
+
+  const handleUploadCharacterPortrait = async (file: File) => {
+    const validType = await inferMediaContentType(file, 'cover');
+    if (!validType) {
+      notifyError('Unsupported portrait format. Allowed: JPG, JPEG, PNG, WEBP.');
+      return;
+    }
+    try {
+      const targetId = charForm.id || `char-${Date.now()}`;
+      const saved = await saveMediaFileClientSide(targetId, 'character', file);
+      setCharForm((prev) => ({ ...prev, id: targetId, imageUrl: saved.url }));
+      notify(`Portrait loaded for ${charForm.name || targetId}. Click Save Character Profile to apply.`);
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : 'Portrait upload failed.');
+    }
+  };
+
   const handleSaveCharacter = async (e: React.FormEvent) => {
     e.preventDefault();
     const id = (charForm.id || `char-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-');
-    const now = serverTimestamp();
+    const payload: CharacterProfile = {
+      id,
+      name: (charForm.name || '').trim().slice(0, 120),
+      designation: (charForm.designation || '').slice(0, 120),
+      role: (charForm.role || '').slice(0, 120),
+      affiliation: (charForm.affiliation || '').slice(0, 120),
+      summary: (charForm.summary || '').slice(0, 2000),
+      spoilerWarning: Boolean(charForm.spoilerWarning),
+      spoilerDetails: (charForm.spoilerDetails || '').slice(0, 2500),
+      imageUrl: charForm.imageUrl || '',
+      status: (charForm.status || 'AVAILABLE') as ContentStatus,
+      isPublished: charForm.isPublished !== false,
+      isSample: Boolean(charForm.isSample),
+      order: Number(charForm.order) || characters.length + 1,
+      createdBy: charForm.createdBy || user.uid,
+    };
     try {
-      const existingSnap = await getDoc(doc(db, 'characters', id));
-      const payload = {
-        id,
-        name: (charForm.name || '').trim().slice(0, 120),
-        designation: (charForm.designation || '').slice(0, 120),
-        role: (charForm.role || '').slice(0, 120),
-        affiliation: (charForm.affiliation || '').slice(0, 120),
-        summary: (charForm.summary || '').slice(0, 2000),
-        spoilerWarning: Boolean(charForm.spoilerWarning),
-        spoilerDetails: (charForm.spoilerDetails || '').slice(0, 2500),
-        imageUrl: (charForm.imageUrl || '').slice(0, 1200),
-        status: (charForm.status || 'AVAILABLE') as ContentStatus,
-        isPublished: Boolean(charForm.isPublished),
-        isSample: Boolean(charForm.isSample),
-        order: Number(charForm.order) || 1,
-        updatedAt: now,
-      };
-      if (existingSnap.exists()) {
-        await updateDoc(doc(db, 'characters', id), payload);
-      } else {
-        await setDoc(doc(db, 'characters', id), {
-          ...payload,
-          createdBy: user.uid,
-          createdAt: now,
-        });
+      await upsertLocalRecord('characters', payload);
+      if (!isPasswordSession) {
+        try {
+          const now = serverTimestamp();
+          const existingSnap = await getDoc(doc(db, 'characters', id));
+          const fsPayload = {
+            ...payload,
+            imageUrl: payload.imageUrl.startsWith('data:') ? '' : payload.imageUrl.slice(0, 1200),
+            updatedAt: now,
+          };
+          if (existingSnap.exists()) {
+            await updateDoc(doc(db, 'characters', id), fsPayload);
+          } else {
+            await setDoc(doc(db, 'characters', id), { ...fsPayload, createdAt: now });
+          }
+        } catch (err) {
+          console.warn('Firestore character sync skipped (saved locally):', err);
+        }
       }
       setCharForm({
         id: '',
@@ -1439,33 +1528,36 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const handleSaveArchiveFile = async (e: React.FormEvent) => {
     e.preventDefault();
     const id = (archiveForm.id || `arch-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-');
-    const now = serverTimestamp();
+    const payload: ArchiveFile = {
+      id,
+      code: (archiveForm.code || 'MNM-000').slice(0, 64),
+      category: (archiveForm.category || 'document') as ArchiveCategory,
+      title: (archiveForm.title || '').trim().slice(0, 160),
+      dateLabel: (archiveForm.dateLabel || 'TBA').slice(0, 64),
+      classification: (archiveForm.classification || 'DECLASSIFIED') as ArchiveClassification,
+      summary: (archiveForm.summary || '').slice(0, 2000),
+      details: (archiveForm.details || '').slice(0, 4000),
+      imageUrl: (archiveForm.imageUrl || '').slice(0, 1200),
+      status: (archiveForm.status || 'AVAILABLE') as ContentStatus,
+      isPublished: archiveForm.isPublished !== false,
+      isSample: Boolean(archiveForm.isSample),
+      order: Number(archiveForm.order) || archiveFiles.length + 1,
+      createdBy: archiveForm.createdBy || user.uid,
+    };
     try {
-      const existingSnap = await getDoc(doc(db, 'archiveFiles', id));
-      const payload = {
-        id,
-        code: (archiveForm.code || 'MNM-000').slice(0, 64),
-        category: (archiveForm.category || 'document') as ArchiveCategory,
-        title: (archiveForm.title || '').trim().slice(0, 160),
-        dateLabel: (archiveForm.dateLabel || 'TBA').slice(0, 64),
-        classification: (archiveForm.classification || 'DECLASSIFIED') as ArchiveClassification,
-        summary: (archiveForm.summary || '').slice(0, 2000),
-        details: (archiveForm.details || '').slice(0, 4000),
-        imageUrl: (archiveForm.imageUrl || '').slice(0, 1200),
-        status: (archiveForm.status || 'AVAILABLE') as ContentStatus,
-        isPublished: Boolean(archiveForm.isPublished),
-        isSample: Boolean(archiveForm.isSample),
-        order: Number(archiveForm.order) || 1,
-        updatedAt: now,
-      };
-      if (existingSnap.exists()) {
-        await updateDoc(doc(db, 'archiveFiles', id), payload);
-      } else {
-        await setDoc(doc(db, 'archiveFiles', id), {
-          ...payload,
-          createdBy: user.uid,
-          createdAt: now,
-        });
+      await upsertLocalRecord('archiveFiles', payload);
+      if (!isPasswordSession) {
+        try {
+          const now = serverTimestamp();
+          const existingSnap = await getDoc(doc(db, 'archiveFiles', id));
+          if (existingSnap.exists()) {
+            await updateDoc(doc(db, 'archiveFiles', id), { ...payload, updatedAt: now });
+          } else {
+            await setDoc(doc(db, 'archiveFiles', id), { ...payload, createdAt: now, updatedAt: now });
+          }
+        } catch (err) {
+          console.warn('Firestore archive sync skipped (saved locally):', err);
+        }
       }
       setArchiveForm({
         id: '',
@@ -1492,28 +1584,31 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const handleSaveAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     const id = (newsForm.id || `news-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-');
-    const now = serverTimestamp();
+    const payload: Announcement = {
+      id,
+      category: (newsForm.category || 'ANNOUNCEMENT') as AnnouncementCategory,
+      title: (newsForm.title || '').trim().slice(0, 180),
+      excerpt: (newsForm.excerpt || '').slice(0, 500),
+      body: (newsForm.body || '').slice(0, 5000),
+      releaseDate: (newsForm.releaseDate || 'TBA').slice(0, 40),
+      isPinned: Boolean(newsForm.isPinned),
+      isPublished: newsForm.isPublished !== false,
+      createdBy: newsForm.createdBy || user.uid,
+    };
     try {
-      const existingSnap = await getDoc(doc(db, 'announcements', id));
-      const payload = {
-        id,
-        category: (newsForm.category || 'ANNOUNCEMENT') as AnnouncementCategory,
-        title: (newsForm.title || '').trim().slice(0, 180),
-        excerpt: (newsForm.excerpt || '').slice(0, 500),
-        body: (newsForm.body || '').slice(0, 5000),
-        releaseDate: (newsForm.releaseDate || 'TBA').slice(0, 40),
-        isPinned: Boolean(newsForm.isPinned),
-        isPublished: Boolean(newsForm.isPublished),
-        updatedAt: now,
-      };
-      if (existingSnap.exists()) {
-        await updateDoc(doc(db, 'announcements', id), payload);
-      } else {
-        await setDoc(doc(db, 'announcements', id), {
-          ...payload,
-          createdBy: user.uid,
-          createdAt: now,
-        });
+      await upsertLocalRecord('announcements', payload);
+      if (!isPasswordSession) {
+        try {
+          const now = serverTimestamp();
+          const existingSnap = await getDoc(doc(db, 'announcements', id));
+          if (existingSnap.exists()) {
+            await updateDoc(doc(db, 'announcements', id), { ...payload, updatedAt: now });
+          } else {
+            await setDoc(doc(db, 'announcements', id), { ...payload, createdAt: now, updatedAt: now });
+          }
+        } catch (err) {
+          console.warn('Firestore news sync skipped (saved locally):', err);
+        }
       }
       setNewsForm({
         id: '',
@@ -1547,21 +1642,28 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     const options = lines.map((label, idx) => ({ id: `opt_${idx + 1}`, label }));
     const voteCounts: Record<string, number> = {};
     for (const o of options) voteCounts[o.id] = 0;
-    const now = serverTimestamp();
+
+    const payload = {
+      id,
+      question: pollQuestion.trim().slice(0, 240),
+      options,
+      voteCounts,
+      totalVotes: 0,
+      isActive: true,
+      isPublished: true,
+      createdBy: user.uid,
+    };
 
     try {
-      await setDoc(doc(db, 'polls', id), {
-        id,
-        question: pollQuestion.trim().slice(0, 240),
-        options,
-        voteCounts,
-        totalVotes: 0,
-        isActive: true,
-        isPublished: true,
-        createdBy: user.uid,
-        createdAt: now,
-        updatedAt: now,
-      });
+      await upsertLocalRecord('polls', payload);
+      if (!isPasswordSession) {
+        try {
+          const now = serverTimestamp();
+          await setDoc(doc(db, 'polls', id), { ...payload, createdAt: now, updatedAt: now });
+        } catch (err) {
+          console.warn('Firestore poll sync skipped (saved locally):', err);
+        }
+      }
       setPollQuestion('');
       await reloadAllData();
       notify('Published new Reader Zone poll.');
@@ -1577,10 +1679,9 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       return;
     }
     const id = `challenge-${Date.now()}`;
-    const now = serverTimestamp();
     try {
       const answerHash = await sha256Hex(challengeAnswer);
-      await setDoc(doc(db, 'challenges', id), {
+      const payload = {
         id,
         code: challengeCode.trim().slice(0, 40),
         title: challengeTitle.trim().slice(0, 160),
@@ -1589,9 +1690,16 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         answerHash,
         isPublished: true,
         createdBy: user.uid,
-        createdAt: now,
-        updatedAt: now,
-      });
+      };
+      await upsertLocalRecord('challenges', payload);
+      if (!isPasswordSession) {
+        try {
+          const now = serverTimestamp();
+          await setDoc(doc(db, 'challenges', id), { ...payload, createdAt: now, updatedAt: now });
+        } catch (err) {
+          console.warn('Firestore challenge sync skipped (saved locally):', err);
+        }
+      }
       setChallengeTitle('');
       setChallengePrompt('');
       setChallengeHint('');
@@ -1605,17 +1713,27 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
 
   const handleSaveAbout = async (e: React.FormEvent) => {
     e.preventDefault();
+    const payload: SiteConfig = {
+      creatorPenName: aboutForm.creatorPenName.trim().slice(0, 100),
+      creatorRole: aboutForm.creatorRole.trim().slice(0, 120),
+      creatorBio: aboutForm.creatorBio.trim().slice(0, 3000),
+      creatorStatement: aboutForm.creatorStatement.trim().slice(0, 2000),
+      publisherImprint: aboutForm.publisherImprint.trim().slice(0, 120),
+      featuredVolumeId: aboutForm.featuredVolumeId.slice(0, 128),
+      updatedBy: user.uid,
+    };
     try {
-      await setDoc(doc(db, 'siteConfig', 'universe'), {
-        creatorPenName: aboutForm.creatorPenName.trim().slice(0, 100),
-        creatorRole: aboutForm.creatorRole.trim().slice(0, 120),
-        creatorBio: aboutForm.creatorBio.trim().slice(0, 3000),
-        creatorStatement: aboutForm.creatorStatement.trim().slice(0, 2000),
-        publisherImprint: aboutForm.publisherImprint.trim().slice(0, 120),
-        featuredVolumeId: aboutForm.featuredVolumeId.slice(0, 128),
-        updatedBy: user.uid,
-        updatedAt: serverTimestamp(),
-      });
+      await saveSiteConfigLocal(payload);
+      if (!isPasswordSession) {
+        try {
+          await setDoc(doc(db, 'siteConfig', 'universe'), {
+            ...payload,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Firestore siteConfig sync skipped (saved locally):', err);
+        }
+      }
       await reloadAllData();
       notify('Updated creator pen name, About page, and featured edition.');
     } catch (err) {
@@ -1625,6 +1743,10 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
 
   const handleGrantCoCreator = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isPasswordSession) {
+      notifyError('Co-creator role grants require a verified Google admin session.');
+      return;
+    }
     const uid = newAdminUid.trim();
     if (!uid.match(/^[a-zA-Z0-9_-]+$/)) {
       notifyError('Invalid Firebase Auth UID format.');
@@ -1647,6 +1769,10 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   };
 
   const handleDeleteReaderRating = async (rating: EditionRating) => {
+    if (isPasswordSession) {
+      notifyError('Removing reader ratings requires a verified Google admin session.');
+      return;
+    }
     try {
       if (rating.source === 'firestore') {
         await deleteDoc(doc(db, 'editionRatings', rating.id));
@@ -1695,12 +1821,12 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
             THE MEMORY THIEF — Studio
           </h1>
           <p className="text-xs font-mono text-[#A8A29E] mt-1">
-            Authenticated Creator: {user.email}
+            Authenticated Creator Session
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {isUsingFallbackCatalogue && (
+          {!isPasswordSession && isUsingFallbackCatalogue && (
             <button
               type="button"
               disabled={seeding}
@@ -2147,12 +2273,72 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
                   </label>
                 </div>
 
+                <div className="border border-[#F4F1EA]/12 bg-[#0E0E10] p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+                  <div className="w-20 aspect-[3/4] bg-[#161619] border border-[#F4F1EA]/12 overflow-hidden flex items-center justify-center shrink-0">
+                    {editItem.coverUrl ? (
+                      <img
+                        src={editItem.coverUrl}
+                        alt={editItem.title || 'Book cover preview'}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-[10px] font-mono text-[#A8A29E] text-center px-1">
+                        No Cover
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-2 flex-1">
+                    <p className="text-xs font-mono uppercase tracking-wider text-[#A8A29E]">
+                      Book Cover / Poster
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        ref={editCoverInputRef}
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void handleUploadEditCover(file);
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => editCoverInputRef.current?.click()}
+                        className="px-3.5 py-2 border border-[#F4F1EA]/25 hover:border-[#B91C1C] text-xs font-medium text-[#F4F1EA] cursor-pointer"
+                      >
+                        Upload Cover Image
+                      </button>
+                      {editItem.coverUrl && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const updated = {
+                              ...editItem,
+                              coverUrl: '',
+                              coverStoragePath: '',
+                            };
+                            setEditItem(updated);
+                            await upsertLocalRecord('catalogue', updated);
+                            await reloadAllData();
+                            notify(`Removed cover for "${editItem.title || editItem.id}".`);
+                          }}
+                          className="px-3 py-2 border border-[#F4F1EA]/15 hover:border-[#B91C1C] text-xs text-[#A8A29E] hover:text-[#F4F1EA] cursor-pointer"
+                        >
+                          Remove Cover
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="pt-2 flex flex-wrap gap-3">
                   <button
                     type="submit"
                     className="px-5 py-2.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
                   >
-                    Save Entry to Firestore
+                    Save Entry
                   </button>
                   <button
                     type="button"
@@ -2192,7 +2378,16 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
               </select>
             </div>
 
-            <div className="lg:col-span-6 flex flex-wrap gap-3">
+            <div className="lg:col-span-6 flex flex-wrap items-center gap-3">
+              {uploadTargetItem?.coverUrl && (
+                <div className="w-10 h-14 bg-[#0E0E10] border border-[#F4F1EA]/15 overflow-hidden shrink-0">
+                  <img
+                    src={uploadTargetItem.coverUrl}
+                    alt={uploadTargetItem.title}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
               <input
                 ref={coverInputRef}
                 type="file"
@@ -2211,6 +2406,25 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
               >
                 Upload Cover / Poster
               </button>
+              {uploadTargetItem?.coverUrl && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const updated = {
+                      ...uploadTargetItem,
+                      coverUrl: '',
+                      coverStoragePath: '',
+                    };
+                    await upsertLocalRecord('catalogue', updated);
+                    if (editItem?.id === updated.id) setEditItem(updated);
+                    await reloadAllData();
+                    notify(`Removed cover for "${uploadTargetItem.title}".`);
+                  }}
+                  className="px-3 py-2.5 border border-[#F4F1EA]/15 hover:border-[#B91C1C] text-xs text-[#A8A29E] hover:text-[#F4F1EA] cursor-pointer"
+                >
+                  Remove Cover
+                </button>
+              )}
 
               <input
                 ref={pdfInputRef}
@@ -2482,7 +2696,14 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
                     type="button"
                     aria-label={`Delete ${ch.name}`}
                     onClick={async () => {
-                      await deleteDoc(doc(db, 'characters', ch.id));
+                      await deleteLocalRecord('characters', ch.id);
+                      if (!isPasswordSession) {
+                        try {
+                          await deleteDoc(doc(db, 'characters', ch.id));
+                        } catch (err) {
+                          console.warn('Firestore character delete skipped:', err);
+                        }
+                      }
                       await reloadAllData();
                       notify(`Deleted character ${ch.name}.`);
                     }}
@@ -2589,16 +2810,61 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
                 <option value="DRAFT">DRAFT</option>
                 <option value="PRIVATE">PRIVATE</option>
               </select>
-              <input
-                type="text"
-                placeholder="Portrait Image URL (Optional)"
-                value={charForm.imageUrl || ''}
-                onChange={(e) =>
-                  setCharForm({ ...charForm, imageUrl: e.target.value })
-                }
-                className="px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
-              />
+              <div className="border border-[#F4F1EA]/12 bg-[#0E0E10] p-3 flex items-center gap-3">
+                <div className="w-12 h-16 bg-[#161619] border border-[#F4F1EA]/12 overflow-hidden flex items-center justify-center shrink-0">
+                  {charForm.imageUrl ? (
+                    <img
+                      src={charForm.imageUrl}
+                      alt={charForm.name || 'Portrait preview'}
+                      className="w-full h-full object-cover object-top"
+                    />
+                  ) : (
+                    <span className="text-[9px] font-mono text-[#A8A29E] text-center">
+                      No Img
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    ref={charPortraitInputRef}
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handleUploadCharacterPortrait(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => charPortraitInputRef.current?.click()}
+                    className="px-3 py-1.5 border border-[#F4F1EA]/25 hover:border-[#B91C1C] text-xs font-medium text-[#F4F1EA] cursor-pointer"
+                  >
+                    Upload Portrait
+                  </button>
+                  {charForm.imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setCharForm({ ...charForm, imageUrl: '' })}
+                      className="px-2.5 py-1.5 border border-[#F4F1EA]/15 hover:border-[#B91C1C] text-xs text-[#A8A29E] hover:text-[#F4F1EA] cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
+
+            <input
+              type="text"
+              placeholder="Portrait Image URL (Optional)"
+              value={charForm.imageUrl || ''}
+              onChange={(e) =>
+                setCharForm({ ...charForm, imageUrl: e.target.value })
+              }
+              className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
+            />
 
             <button
               type="submit"
@@ -2637,7 +2903,14 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
                     type="button"
                     aria-label={`Delete ${af.title}`}
                     onClick={async () => {
-                      await deleteDoc(doc(db, 'archiveFiles', af.id));
+                      await deleteLocalRecord('archiveFiles', af.id);
+                      if (!isPasswordSession) {
+                        try {
+                          await deleteDoc(doc(db, 'archiveFiles', af.id));
+                        } catch (err) {
+                          console.warn('Firestore archive delete skipped:', err);
+                        }
+                      }
                       await reloadAllData();
                       notify(`Deleted archive record ${af.code}.`);
                     }}
@@ -2794,7 +3067,14 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
                     type="button"
                     aria-label={`Delete ${a.title}`}
                     onClick={async () => {
-                      await deleteDoc(doc(db, 'announcements', a.id));
+                      await deleteLocalRecord('announcements', a.id);
+                      if (!isPasswordSession) {
+                        try {
+                          await deleteDoc(doc(db, 'announcements', a.id));
+                        } catch (err) {
+                          console.warn('Firestore announcement delete skipped:', err);
+                        }
+                      }
                       await reloadAllData();
                       notify('Deleted announcement.');
                     }}
@@ -3307,111 +3587,61 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
           </form>
 
           <div className="lg:col-span-5 space-y-6">
-            <form
-              onSubmit={handleSaveCustomPass}
-              className="border border-[#F4F1EA]/12 bg-[#161619] p-6 space-y-4"
-            >
+            <div className="border border-[#F4F1EA]/12 bg-[#161619] p-6 space-y-3">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-5 h-5 text-[#B91C1C]" aria-hidden="true" />
                 <h2 className="font-editorial text-2xl text-[#F4F1EA]">
-                  Creator Passcode &amp; Access
+                  Creator Access
                 </h2>
               </div>
               <p className="text-xs text-[#A8A29E] leading-relaxed">
-                Log into Creator Studio on any host (Vercel, local preview, mobile) using a direct password without needing Google email authorization.
+                Password protection is active for Creator Studio. Changes made in this session are saved automatically for this browser.
               </p>
+            </div>
 
-              <div className="p-3 bg-[#0E0E10] border border-[#F4F1EA]/10 space-y-1.5 text-xs">
-                <p className="font-mono text-[11px] text-[#F4F1EA] uppercase tracking-wider">
-                  Active Master Passcodes:
+            {!isPasswordSession && (
+              <form
+                onSubmit={handleGrantCoCreator}
+                className="border border-[#F4F1EA]/12 bg-[#161619] p-6 space-y-4 h-fit"
+              >
+                <h2 className="font-editorial text-2xl text-[#F4F1EA]">
+                  Authorize Co-Creator Account
+                </h2>
+                <p className="text-xs text-[#A8A29E] leading-relaxed">
+                  Grant Firestore creator access to another verified Google user by
+                  entering their Firebase Auth UID.
                 </p>
-                <div className="flex flex-wrap gap-1.5">
-                  <span className="px-2 py-0.5 bg-[#1C1917] border border-[#F4F1EA]/15 font-mono text-[11px] text-[#34D399]">
-                    Daksh2026
-                  </span>
-                  <span className="px-2 py-0.5 bg-[#1C1917] border border-[#F4F1EA]/15 font-mono text-[11px] text-[#34D399]">
-                    MemoryThief2026
-                  </span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-mono text-[#A8A29E] mb-1">
-                  Custom Personal Passcode (Optional)
-                </label>
                 <input
                   type="text"
-                  placeholder="Set a new secret password..."
-                  value={customPassInput}
-                  onChange={(e) => setCustomPassInput(e.target.value)}
-                  className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA] font-mono placeholder-[#A8A29E]/40"
+                  placeholder="Firebase Auth UID"
+                  value={newAdminUid}
+                  onChange={(e) => setNewAdminUid(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
+                  required
                 />
-              </div>
-
-              <div className="flex gap-2">
+                <input
+                  type="email"
+                  placeholder="Creator Email"
+                  value={newAdminEmail}
+                  onChange={(e) => setNewAdminEmail(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
+                  required
+                />
+                <input
+                  type="text"
+                  placeholder="Role Label"
+                  value={newAdminLabel}
+                  onChange={(e) => setNewAdminLabel(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
+                />
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+                  className="px-5 py-2.5 border border-[#B91C1C] hover:bg-[#B91C1C] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
                 >
-                  Save Passcode
+                  Grant Creator Role
                 </button>
-                {customPassInput && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomPassInput('');
-                      setCustomCreatorPassword('');
-                      setStatusBanner('Custom passcode cleared.');
-                    }}
-                    className="px-3 py-2 border border-[#F4F1EA]/15 hover:border-[#F4F1EA]/40 text-[#A8A29E] text-xs font-mono cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </form>
-
-            <form
-              onSubmit={handleGrantCoCreator}
-              className="border border-[#F4F1EA]/12 bg-[#161619] p-6 space-y-4 h-fit"
-            >
-              <h2 className="font-editorial text-2xl text-[#F4F1EA]">
-                Authorize Co-Creator Account
-              </h2>
-              <p className="text-xs text-[#A8A29E] leading-relaxed">
-                Grant Firestore creator access to another verified Google user by
-                entering their Firebase Auth UID.
-              </p>
-              <input
-                type="text"
-                placeholder="Firebase Auth UID"
-                value={newAdminUid}
-                onChange={(e) => setNewAdminUid(e.target.value)}
-                className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
-                required
-              />
-              <input
-                type="email"
-                placeholder="Creator Email"
-                value={newAdminEmail}
-                onChange={(e) => setNewAdminEmail(e.target.value)}
-                className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
-                required
-              />
-              <input
-                type="text"
-                placeholder="Role Label"
-                value={newAdminLabel}
-                onChange={(e) => setNewAdminLabel(e.target.value)}
-                className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
-              />
-              <button
-                type="submit"
-                className="px-5 py-2.5 border border-[#B91C1C] hover:bg-[#B91C1C] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
-              >
-                Grant Creator Role
-              </button>
-            </form>
+              </form>
+            )}
           </div>
         </div>
       )}

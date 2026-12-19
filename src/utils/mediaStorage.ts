@@ -1,19 +1,49 @@
-import type { CatalogueContent, MangaPageAsset } from '../types';
+import type {
+  Announcement,
+  ArchiveFile,
+  CatalogueContent,
+  CatalogueItem,
+  CharacterProfile,
+  MysteryChallenge,
+  ReaderPoll,
+  SiteConfig,
+} from '../types';
 
 const DB_NAME = 'tmt_universe_media_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_MEDIA = 'media_files';
 const STORE_CONTENT = 'catalogue_content';
+const STORE_RECORDS = 'universe_records';
 
 interface StoredMediaRecord {
   id: string;
+  storagePath: string;
   itemId: string;
-  targetType: 'page' | 'cover' | 'pdf';
+  targetType: 'page' | 'cover' | 'pdf' | 'character' | 'archive';
   fileName: string;
   mimeType: string;
   blob?: Blob;
   dataUrl?: string;
   createdAt: number;
+}
+
+export interface LocalCollectionState<T extends { id: string }> {
+  upserts: Record<string, T>;
+  deletedIds: string[];
+}
+
+export interface LocalUniverseOverrides {
+  catalogue: LocalCollectionState<CatalogueItem>;
+  characters: LocalCollectionState<CharacterProfile>;
+  archiveFiles: LocalCollectionState<ArchiveFile>;
+  announcements: LocalCollectionState<Announcement>;
+  polls: LocalCollectionState<ReaderPoll>;
+  challenges: LocalCollectionState<MysteryChallenge>;
+  siteConfig?: SiteConfig;
+}
+
+function emptyCollection<T extends { id: string }>(): LocalCollectionState<T> {
+  return { upserts: {}, deletedIds: [] };
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -34,10 +64,13 @@ function getDB(): Promise<IDBDatabase | null> {
           if (!db.objectStoreNames.contains(STORE_CONTENT)) {
             db.createObjectStore(STORE_CONTENT, { keyPath: 'itemId' });
           }
+          if (!db.objectStoreNames.contains(STORE_RECORDS)) {
+            db.createObjectStore(STORE_RECORDS, { keyPath: 'key' });
+          }
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => {
-          console.warn('IndexedDB open error, falling back to memory/local storage');
+          console.warn('IndexedDB open error, falling back to memory storage');
           resolve(null);
         };
       } catch (err) {
@@ -49,18 +82,17 @@ function getDB(): Promise<IDBDatabase | null> {
   return dbPromise;
 }
 
-// In-memory fallback cache for blob URLs and documents
 const inMemoryBlobUrls = new Map<string, string>();
 const inMemoryContent = new Map<string, CatalogueContent>();
+const inMemoryRecords = new Map<string, unknown>();
 
 /**
- * Optimizes an image (resizes huge 12MP camera/phone screenshots to max 1800px)
- * and returns a high-fidelity data URL.
+ * Optimizes an image (resizes oversized photos to max 1600px)
+ * and returns a crisp data URL.
  */
-export async function optimizeImageFile(file: File): Promise<string> {
+export async function optimizeImageFile(file: File, maxDim = 1600): Promise<string> {
   return new Promise((resolve, reject) => {
-    // If small SVG or already small image (< 400KB), read directly
-    if (file.type === 'image/svg+xml' || file.size < 400 * 1024) {
+    if (file.type === 'image/svg+xml' || file.size < 300 * 1024) {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result as string);
       reader.onerror = () => reject(new Error('Failed reading image file.'));
@@ -71,19 +103,24 @@ export async function optimizeImageFile(file: File): Promise<string> {
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
 
+    const fallbackRead = () => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(new Error('Failed reading image file.'));
+      reader.readAsDataURL(file);
+    };
+
     img.onload = () => {
       URL.revokeObjectURL(objectUrl);
       try {
-        const MAX_DIM = 1800;
         let { width, height } = img;
-
-        if (width > MAX_DIM || height > MAX_DIM) {
+        if (width > maxDim || height > maxDim) {
           if (width > height) {
-            height = Math.round((height * MAX_DIM) / width);
-            width = MAX_DIM;
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
           } else {
-            width = Math.round((width * MAX_DIM) / height);
-            height = MAX_DIM;
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
           }
         }
 
@@ -92,36 +129,24 @@ export async function optimizeImageFile(file: File): Promise<string> {
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          // Fallback to direct FileReader
-          const fallbackReader = new FileReader();
-          fallbackReader.onload = () => resolve(fallbackReader.result as string);
-          fallbackReader.readAsDataURL(file);
+          fallbackRead();
           return;
         }
-
         ctx.drawImage(img, 0, 0, width, height);
 
-        // Try WebP encoding first, fallback to JPEG
         let dataUrl = canvas.toDataURL('image/webp', 0.85);
         if (!dataUrl.startsWith('data:image/webp')) {
           dataUrl = canvas.toDataURL('image/jpeg', 0.85);
         }
         resolve(dataUrl);
       } catch {
-        // Fallback to direct FileReader
-        const fallbackReader = new FileReader();
-        fallbackReader.onload = () => resolve(fallbackReader.result as string);
-        fallbackReader.readAsDataURL(file);
+        fallbackRead();
       }
     };
 
     img.onerror = () => {
       URL.revokeObjectURL(objectUrl);
-      // Fallback to direct FileReader
-      const fallbackReader = new FileReader();
-      fallbackReader.onload = () => resolve(fallbackReader.result as string);
-      fallbackReader.onerror = () => reject(new Error('Failed reading image file.'));
-      fallbackReader.readAsDataURL(file);
+      fallbackRead();
     };
 
     img.src = objectUrl;
@@ -129,17 +154,18 @@ export async function optimizeImageFile(file: File): Promise<string> {
 }
 
 /**
- * Saves a file (image, cover, or PDF) to browser IndexedDB and returns a reliable URL.
- * Works completely client-side with zero server dependency (eliminates 404 on Vercel).
+ * Saves an uploaded image, cover, portrait, or PDF in IndexedDB and returns a displayable URL.
  */
 export async function saveMediaFileClientSide(
   itemId: string,
-  targetType: 'page' | 'cover' | 'pdf',
+  targetType: 'page' | 'cover' | 'pdf' | 'character' | 'archive',
   file: File,
   onProgress?: (pct: number) => void,
 ): Promise<{ url: string; storagePath: string }> {
-  const safeId = `${itemId}_${targetType}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const storagePath = `client:${itemId}/${targetType}/${file.name}`;
+  const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeId = `${itemId}_${targetType}_${uniqueSuffix}`;
+  const storagePath = `client:${itemId}/${targetType}/${uniqueSuffix}_${safeName}`;
 
   onProgress?.(25);
 
@@ -147,16 +173,15 @@ export async function saveMediaFileClientSide(
   let dataUrl: string | undefined;
 
   if (targetType === 'pdf') {
-    // For PDFs, create an Object URL and retain blob in IndexedDB
     displayUrl = URL.createObjectURL(file);
     inMemoryBlobUrls.set(storagePath, displayUrl);
   } else {
-    // For images, generate an optimized Data URL
-    dataUrl = await optimizeImageFile(file);
+    const maxDim = targetType === 'cover' || targetType === 'character' ? 1200 : 1800;
+    dataUrl = await optimizeImageFile(file, maxDim);
     displayUrl = dataUrl;
   }
 
-  onProgress?.(70);
+  onProgress?.(75);
 
   const db = await getDB();
   if (db) {
@@ -166,6 +191,7 @@ export async function saveMediaFileClientSide(
         const store = tx.objectStore(STORE_MEDIA);
         const record: StoredMediaRecord = {
           id: safeId,
+          storagePath,
           itemId,
           targetType,
           fileName: file.name,
@@ -176,7 +202,7 @@ export async function saveMediaFileClientSide(
         };
         store.put(record);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve(); // Non-blocking
+        tx.onerror = () => resolve();
       });
     } catch (err) {
       console.warn('Could not write to IndexedDB STORE_MEDIA:', err);
@@ -188,8 +214,7 @@ export async function saveMediaFileClientSide(
 }
 
 /**
- * Persists catalogue content (pages sequence, PDF url) locally
- * so it stays available across sessions and tabs on static hosts.
+ * Persists catalogue content (pages sequence, PDF url) locally.
  */
 export async function saveCatalogueContentLocal(
   itemId: string,
@@ -197,33 +222,39 @@ export async function saveCatalogueContentLocal(
 ): Promise<void> {
   inMemoryContent.set(itemId, content);
 
-  try {
-    const serialized = JSON.stringify(content);
-    // Try localStorage for fast lightweight sync
+  const db = await getDB();
+  if (db) {
     try {
-      localStorage.setItem(`tmt_content_${itemId}`, serialized);
-    } catch {
-      // localStorage may fail on quota if large dataUrls are included
-    }
-
-    const db = await getDB();
-    if (db) {
       await new Promise<void>((resolve) => {
         const tx = db.transaction(STORE_CONTENT, 'readwrite');
         const store = tx.objectStore(STORE_CONTENT);
-        store.put({ ...content, itemId });
+        store.put({
+          ...content,
+          itemId,
+          updatedAt: typeof content.updatedAt === 'number' ? content.updatedAt : Date.now(),
+        });
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
       });
+    } catch (err) {
+      console.warn('Failed saving catalogue content to IndexedDB:', err);
     }
-  } catch (err) {
-    console.warn('Failed saving catalogue content locally:', err);
+  }
+
+  // Only mirror lightweight entries into localStorage to avoid quota overflow
+  try {
+    const serialized = JSON.stringify({
+      ...content,
+      updatedAt: typeof content.updatedAt === 'number' ? content.updatedAt : Date.now(),
+    });
+    if (serialized.length < 400_000) {
+      localStorage.setItem(`tmt_content_${itemId}`, serialized);
+    }
+  } catch {
+    // IndexedDB holds the full record
   }
 }
 
-/**
- * Retrieves stored catalogue content from memory, localStorage, or IndexedDB.
- */
 export async function getCatalogueContentLocal(
   itemId: string,
 ): Promise<CatalogueContent | null> {
@@ -231,21 +262,6 @@ export async function getCatalogueContentLocal(
     return inMemoryContent.get(itemId)!;
   }
 
-  // Check localStorage first
-  try {
-    const raw = localStorage.getItem(`tmt_content_${itemId}`);
-    if (raw) {
-      const parsed = JSON.parse(raw) as CatalogueContent;
-      if (parsed && Array.isArray(parsed.pages)) {
-        inMemoryContent.set(itemId, parsed);
-        return parsed;
-      }
-    }
-  } catch {
-    // Continue to IndexedDB
-  }
-
-  // Check IndexedDB
   const db = await getDB();
   if (db) {
     try {
@@ -261,46 +277,60 @@ export async function getCatalogueContentLocal(
         return result;
       }
     } catch {
-      // Ignore
+      // Fallback to localStorage
     }
+  }
+
+  try {
+    const raw = localStorage.getItem(`tmt_content_${itemId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as CatalogueContent;
+      if (parsed && Array.isArray(parsed.pages)) {
+        inMemoryContent.set(itemId, parsed);
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore
   }
 
   return null;
 }
 
 /**
- * Ensures that any PDF object URLs are active or re-created from IndexedDB if expired.
+ * Re-creates a live Blob URL for the exact stored PDF matching `storagePath`.
  */
 export async function resolveStoredPdfUrl(
   pdfUrl: string,
   storagePath: string,
 ): Promise<string> {
-  if (!pdfUrl) return '';
+  if (!pdfUrl && !storagePath) return '';
 
-  // If already a valid live data URL or http url
-  if (pdfUrl.startsWith('data:') || pdfUrl.startsWith('http://') || pdfUrl.startsWith('https://')) {
+  if (
+    pdfUrl.startsWith('data:') ||
+    pdfUrl.startsWith('http://') ||
+    pdfUrl.startsWith('https://') ||
+    pdfUrl.startsWith('/api/')
+  ) {
     return pdfUrl;
   }
 
-  // Check in-memory mapping
   if (storagePath && inMemoryBlobUrls.has(storagePath)) {
     return inMemoryBlobUrls.get(storagePath)!;
   }
 
-  // Try retrieving blob from IndexedDB to recreate object URL
   const db = await getDB();
-  if (db && storagePath) {
+  if (db && storagePath && storagePath.startsWith('client:')) {
     try {
       const blob = await new Promise<Blob | null>((resolve) => {
         const tx = db.transaction(STORE_MEDIA, 'readonly');
         const store = tx.objectStore(STORE_MEDIA);
-        // Find matching record
         const req = store.openCursor();
         req.onsuccess = () => {
           const cursor = req.result;
           if (cursor) {
             const val = cursor.value as StoredMediaRecord;
-            if (val.targetType === 'pdf' && val.blob) {
+            if (val.targetType === 'pdf' && val.blob && val.storagePath === storagePath) {
               resolve(val.blob);
               return;
             }
@@ -323,4 +353,189 @@ export async function resolveStoredPdfUrl(
   }
 
   return pdfUrl;
+}
+
+// ------------------------------------------------------------------
+// Generic Local Record Store (Catalogue Covers & Edits, Characters,
+// Archive, Newsroom, Polls, Challenges, SiteConfig)
+// ------------------------------------------------------------------
+async function readRecord<T>(key: string): Promise<T | null> {
+  if (inMemoryRecords.has(key)) {
+    return inMemoryRecords.get(key) as T;
+  }
+
+  const db = await getDB();
+  if (db) {
+    try {
+      const val = await new Promise<T | null>((resolve) => {
+        const tx = db.transaction(STORE_RECORDS, 'readonly');
+        const store = tx.objectStore(STORE_RECORDS);
+        const req = store.get(key);
+        req.onsuccess = () => {
+          const row = req.result as { key: string; value: T } | undefined;
+          resolve(row ? row.value : null);
+        };
+        req.onerror = () => resolve(null);
+      });
+      if (val !== null) {
+        inMemoryRecords.set(key, val);
+        return val;
+      }
+    } catch {
+      // Fallback to localStorage
+    }
+  }
+
+  try {
+    const raw = localStorage.getItem(`tmt_rec_${key}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as T;
+      inMemoryRecords.set(key, parsed);
+      return parsed;
+    }
+  } catch {
+    // Ignore
+  }
+
+  return null;
+}
+
+async function writeRecord<T>(key: string, value: T): Promise<void> {
+  inMemoryRecords.set(key, value);
+
+  const db = await getDB();
+  if (db) {
+    try {
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(STORE_RECORDS, 'readwrite');
+        const store = tx.objectStore(STORE_RECORDS);
+        store.put({ key, value });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch (err) {
+      console.warn(`Failed persisting record "${key}" to IndexedDB:`, err);
+    }
+  }
+
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized.length < 500_000) {
+      localStorage.setItem(`tmt_rec_${key}`, serialized);
+    }
+  } catch {
+    // IndexedDB holds the full record
+  }
+}
+
+type CollectionKey =
+  | 'catalogue'
+  | 'characters'
+  | 'archiveFiles'
+  | 'announcements'
+  | 'polls'
+  | 'challenges';
+
+export async function loadCollectionOverrides<T extends { id: string }>(
+  col: CollectionKey,
+): Promise<LocalCollectionState<T>> {
+  const existing = await readRecord<LocalCollectionState<T>>(`col_${col}`);
+  if (!existing || typeof existing !== 'object') {
+    return emptyCollection<T>();
+  }
+  return {
+    upserts: existing.upserts && typeof existing.upserts === 'object' ? existing.upserts : {},
+    deletedIds: Array.isArray(existing.deletedIds) ? existing.deletedIds : [],
+  };
+}
+
+export async function upsertLocalRecord<T extends { id: string }>(
+  col: CollectionKey,
+  item: T,
+): Promise<void> {
+  const state = await loadCollectionOverrides<T>(col);
+  const cleanItem = { ...item } as Record<string, unknown>;
+  // Remove non-serializable Firestore FieldValue sentinels
+  if (cleanItem.createdAt && typeof cleanItem.createdAt === 'object' && !('seconds' in cleanItem.createdAt)) {
+    cleanItem.createdAt = Date.now();
+  }
+  if (cleanItem.updatedAt && typeof cleanItem.updatedAt === 'object' && !('seconds' in cleanItem.updatedAt)) {
+    cleanItem.updatedAt = Date.now();
+  }
+  state.upserts[item.id] = cleanItem as T;
+  state.deletedIds = state.deletedIds.filter((id) => id !== item.id);
+  await writeRecord(`col_${col}`, state);
+}
+
+export async function deleteLocalRecord(
+  col: CollectionKey,
+  id: string,
+): Promise<void> {
+  const state = await loadCollectionOverrides<{ id: string }>(col);
+  delete state.upserts[id];
+  if (!state.deletedIds.includes(id)) {
+    state.deletedIds.push(id);
+  }
+  await writeRecord(`col_${col}`, state);
+}
+
+export async function saveSiteConfigLocal(config: SiteConfig): Promise<void> {
+  const cleanConfig = {
+    ...config,
+    updatedAt: Date.now(),
+  };
+  await writeRecord<SiteConfig>('siteConfig', cleanConfig);
+}
+
+export async function loadSiteConfigLocal(): Promise<SiteConfig | null> {
+  return await readRecord<SiteConfig>('siteConfig');
+}
+
+export async function loadAllLocalOverrides(): Promise<LocalUniverseOverrides> {
+  const [
+    catalogue,
+    characters,
+    archiveFiles,
+    announcements,
+    polls,
+    challenges,
+    siteConfig,
+  ] = await Promise.all([
+    loadCollectionOverrides<CatalogueItem>('catalogue'),
+    loadCollectionOverrides<CharacterProfile>('characters'),
+    loadCollectionOverrides<ArchiveFile>('archiveFiles'),
+    loadCollectionOverrides<Announcement>('announcements'),
+    loadCollectionOverrides<ReaderPoll>('polls'),
+    loadCollectionOverrides<MysteryChallenge>('challenges'),
+    loadSiteConfigLocal(),
+  ]);
+
+  return {
+    catalogue,
+    characters,
+    archiveFiles,
+    announcements,
+    polls,
+    challenges,
+    siteConfig: siteConfig || undefined,
+  };
+}
+
+export function applyCollectionOverrides<T extends { id: string }>(
+  baseItems: T[],
+  overrides: LocalCollectionState<T>,
+): T[] {
+  const deletedSet = new Set(overrides.deletedIds || []);
+  const map = new Map<string, T>();
+  for (const item of baseItems) {
+    if (!deletedSet.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  for (const [id, item] of Object.entries(overrides.upserts || {})) {
+    if (!deletedSet.has(id)) {
+      map.set(id, item);
+    }
+  }
+  return Array.from(map.values());
 }

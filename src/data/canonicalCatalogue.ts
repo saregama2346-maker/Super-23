@@ -9,12 +9,29 @@ import type {
   SiteConfig,
 } from '../types';
 
-export const HERO_ARTWORK = '/src/assets/images/hero_memory_thief_1797585320122.jpg';
-export const COVER_ARC1_ARTWORK = '/src/assets/images/cover_arc1_vol1_1797585317676.jpg';
-export const COVER_ARC2_ARTWORK = '/src/assets/images/cover_arc2_black_market_1797585320214.jpg';
-export const COVER_ARC3_ARTWORK = '/src/assets/images/cover_arc3_false_history_1797585321449.jpg';
-export const SAMPLE_MANGA_PAGE = '/src/assets/images/manga_sample_page_1_1797585320841.jpg';
-export const ARCHIVE_DOSSIER_ARTWORK = '/src/assets/images/archive_mnemosyne_visual_1797585321188.jpg';
+import heroArtwork from '../assets/images/hero_memory_thief_1797585320122.jpg';
+import coverArc1Artwork from '../assets/images/cover_arc1_vol1_1797585317676.jpg';
+import coverArc2Artwork from '../assets/images/cover_arc2_black_market_1797585320214.jpg';
+import coverArc3Artwork from '../assets/images/cover_arc3_false_history_1797585321449.jpg';
+import sampleMangaPage from '../assets/images/manga_sample_page_1_1797585320841.jpg';
+import archiveDossierArtwork from '../assets/images/archive_mnemosyne_visual_1797585321188.jpg';
+
+import portraitAditya from '../assets/characters/aditya.jpg';
+import portraitAman from '../assets/characters/aman.jpg';
+import portraitArjun from '../assets/characters/arjun.jpg';
+import portraitNyra from '../assets/characters/nyra.jpg';
+import portraitKael from '../assets/characters/kael.jpg';
+import portraitRudra from '../assets/characters/rudra.jpg';
+import portraitAyan from '../assets/characters/ayan.jpg';
+import portraitSubject001 from '../assets/characters/subject_001.jpg';
+import portraitTheOriginal from '../assets/characters/the_original.jpg';
+
+export const HERO_ARTWORK = heroArtwork;
+export const COVER_ARC1_ARTWORK = coverArc1Artwork;
+export const COVER_ARC2_ARTWORK = coverArc2Artwork;
+export const COVER_ARC3_ARTWORK = coverArc3Artwork;
+export const SAMPLE_MANGA_PAGE = sampleMangaPage;
+export const ARCHIVE_DOSSIER_ARTWORK = archiveDossierArtwork;
 
 export const LOCKED_MEMORY_MESSAGE =
   'THIS MEMORY IS NOT YET AVAILABLE. Access to this content has not been granted by the creator.';
@@ -260,40 +277,181 @@ export const SAMPLE_VOL1_CONTENT: CatalogueContent = {
 
 export const SAMPLE_CHARACTERS: CharacterProfile[] = [
   {
-    id: 'char-sample-01',
-    name: 'Protagonist Record [Unannounced]',
-    designation: 'SUBJECT — SLOT 01',
-    role: 'Central Character Slot (Sample Placeholder)',
-    affiliation: 'Arc 1 — The Lost Identity',
+    id: 'char-aditya',
+    name: 'ADITYA',
+    designation: 'MAIN PROTAGONIST · SUBJECT 042',
+    role: 'Protagonist searching for identity (Alias: Subject 042; Current Holder)',
+    affiliation: 'Main Characters · Age: TO BE REVEALED',
     summary:
-      'Sample character dossier slot. Official character name, biography, and portrait can be authored and published directly from the Creator Studio.',
+      "Determined and questioning. Told 'You're late, Aman,' he answers 'My name is Aditya.' Railway memory matches Aman at 98%. Carries memories recognised as Aman's; other abilities TO BE REVEALED. Relationships: Arjun, Aman, Rudra, Kael, Nyra, Ayan.",
     spoilerWarning: true,
     spoilerDetails:
-      'Sample spoiler-protected section. Creator-authored plot revelations and late-arc classifications remain concealed behind an interactive spoiler gate until revealed by the reader.',
-    imageUrl: COVER_ARC1_ARTWORK,
+      'Story Importance: Central identity mystery. First Appearance: Vol.1/Ch.2 material; exact chapter TO BE REVEALED. Secrets & Mysteries: Which boy in the two-boys photograph is he? Character Development: From defending his name to questioning it.',
+    imageUrl: portraitAditya,
     status: 'AVAILABLE',
     isPublished: true,
-    isSample: true,
+    isSample: false,
     order: 1,
     createdBy: 'system-catalog',
   },
   {
-    id: 'char-sample-02',
-    name: 'The Third Subject [Classified]',
-    designation: 'SUBJECT — SLOT 02',
-    role: 'Locked Character Slot (Sample Placeholder)',
-    affiliation: 'Mnemosyne Registry',
+    id: 'char-aman',
+    name: 'AMAN',
+    designation: 'MAIN / MYSTERY · AMAN_ORIGINAL',
+    role: 'Identity at centre of mystery (Alias: Original Owner; AMAN_ORIGINAL)',
+    affiliation: 'Main Characters · Age: TO BE REVEALED',
     summary:
-      'Character dossier currently withheld by the creator pending official release.',
+      'One of two identical-looking boys; photograph AMAN-2012; Nyra never forgot him. Personality and skills & abilities: TO BE REVEALED. Relationships: Nyra (sister), Aditya (98% match).',
     spoilerWarning: true,
-    spoilerDetails: '',
-    imageUrl: '',
-    status: 'LOCKED',
+    spoilerDetails:
+      'Story Importance: Original-owner mystery. First Appearance: TO BE REVEALED. Secrets & Mysteries: Full truth TO BE REVEALED. Character Development: TO BE REVEALED.',
+    imageUrl: portraitAman,
+    status: 'AVAILABLE',
     isPublished: true,
-    isSample: true,
+    isSample: false,
     order: 2,
     createdBy: 'system-catalog',
   },
+  {
+    id: 'char-arjun',
+    name: 'ARJUN',
+    designation: 'MAIN CHARACTER',
+    role: 'Loyal ally / investigator',
+    affiliation: 'Main Characters · Age: TO BE REVEALED',
+    summary:
+      'Loyal and direct. Discovers scientist recording; enters secret laboratory with Aditya. Skills & Abilities: Investigation; other skills TO BE REVEALED. Relationships: Aditya, Ayan.',
+    spoilerWarning: true,
+    spoilerDetails:
+      'Story Importance: Loyalty theme. First Appearance: Vol.1/Ch.2 material; exact TO BE REVEALED. Secrets & Mysteries: TO BE REVEALED. Character Development: Loyalty tested by betrayal.',
+    imageUrl: portraitArjun,
+    status: 'AVAILABLE',
+    isPublished: true,
+    isSample: false,
+    order: 3,
+    createdBy: 'system-catalog',
+  },
+  {
+    id: 'char-nyra',
+    name: 'NYRA',
+    designation: 'MAIN CHARACTER',
+    role: "Keeper of Aman's memory",
+    affiliation: 'Main Characters · Age: TO BE REVEALED',
+    summary:
+      "Devoted, refuses to forget. Abandoned platform; counting-trains promise. Skills & Abilities: TO BE REVEALED. Relationships: Aman (brother).",
+    spoilerWarning: true,
+    spoilerDetails:
+      'Story Importance: Emotional anchor. First Appearance: TO BE REVEALED. Secrets & Mysteries: TO BE REVEALED. Character Development: TO BE REVEALED.',
+    imageUrl: portraitNyra,
+    status: 'AVAILABLE',
+    isPublished: true,
+    isSample: false,
+    order: 4,
+    createdBy: 'system-catalog',
+  },
+  {
+    id: 'char-kael',
+    name: 'KAEL',
+    designation: 'MAIN / MYSTERY',
+    role: 'Guide who reframes questions',
+    affiliation: 'Main Characters · Age: TO BE REVEALED',
+    summary:
+      "Cryptic and controlled. Knows why Aman's memory recognises Aditya; knows Subject 001. Skills & Abilities: Knowledge of erased subjects; abilities TO BE REVEALED. Relationships: Aditya, Subject 001.",
+    spoilerWarning: true,
+    spoilerDetails:
+      'Story Importance: Reveals hidden framing. First Appearance: Ch.2 material; exact TO BE REVEALED. Secrets & Mysteries: What Kael knows: TO BE REVEALED. Character Development: TO BE REVEALED.',
+    imageUrl: portraitKael,
+    status: 'AVAILABLE',
+    isPublished: true,
+    isSample: false,
+    order: 5,
+    createdBy: 'system-catalog',
+  },
+  {
+    id: 'char-rudra',
+    name: 'RUDRA',
+    designation: 'ANTAGONIST · DIRECTOR',
+    role: 'Antagonist / authority (Director, Project Mnemosyne)',
+    affiliation: 'Supporting & Antagonist · Age: TO BE REVEALED',
+    summary:
+      'Controlled. Directed identity-transfer experiment; gave two-boys photograph; was not working alone. Skills & Abilities: Authority over Mnemosyne, surveillance. Relationships: Aditya, Aman, Project Mnemosyne.',
+    spoilerWarning: true,
+    spoilerDetails:
+      'Story Importance: Director of Mnemosyne. First Appearance: Vol.1/Ch.2 material; exact TO BE REVEALED. Secrets & Mysteries: Collaborator TO BE REVEALED. Character Development: TO BE REVEALED.',
+    imageUrl: portraitRudra,
+    status: 'AVAILABLE',
+    isPublished: true,
+    isSample: false,
+    order: 6,
+    createdBy: 'system-catalog',
+  },
+  {
+    id: 'char-ayan',
+    name: 'AYAN',
+    designation: 'SUPPORTING / MYSTERY',
+    role: 'Guide / betrayer (Presented role: Guide)',
+    affiliation: 'Supporting & Antagonist · Age: TO BE REVEALED',
+    summary:
+      'Conflicted and secretive. Held Final Chamber access card; instructed to bring Aditya there. Skills & Abilities: Authorised Final Chamber access. Relationships: Aditya, Arjun, unknown caller.',
+    spoilerWarning: true,
+    spoilerDetails:
+      'Story Importance: Delivers Aditya to truth. First Appearance: TO BE REVEALED. Secrets & Mysteries: Who instructed him: TO BE REVEALED. Character Development: Guide to betrayer.',
+    imageUrl: portraitAyan,
+    status: 'AVAILABLE',
+    isPublished: true,
+    isSample: false,
+    order: 7,
+    createdBy: 'system-catalog',
+  },
+  {
+    id: 'char-subject-001',
+    name: 'SUBJECT 001',
+    designation: 'MYSTERY / PAST-GENERATION',
+    role: 'First erased subject (First person they tried to erase)',
+    affiliation: 'Mystery Characters · Age: TO BE REVEALED',
+    summary:
+      'Photographed in experiment room; name removed. Personality and skills & abilities: TO BE REVEALED. Relationships: Kael, Project Mnemosyne.',
+    spoilerWarning: true,
+    spoilerDetails:
+      'Story Importance: Origin of erasure. First Appearance: Photograph reveal; exact TO BE REVEALED. Secrets & Mysteries: Original name TO BE REVEALED. Character Development: TO BE REVEALED.',
+    imageUrl: portraitSubject001,
+    status: 'AVAILABLE',
+    isPublished: true,
+    isSample: false,
+    order: 8,
+    createdBy: 'system-catalog',
+  },
+  {
+    id: 'char-the-original',
+    name: 'THE ORIGINAL',
+    designation: 'MYSTERY · ORIGINAL IDENTITY',
+    role: 'Original identity (Alias: Mysterious Voice; Original Identity)',
+    affiliation: 'Mystery Characters · Age: TO BE REVEALED',
+    summary:
+      "Behind glass in Final Chamber; calls Aditya 'Aman... you finally came home.' Personality and skills & abilities: TO BE REVEALED. Relationships: Aditya/Aman, Ayan.",
+    spoilerWarning: true,
+    spoilerDetails:
+      'Story Importance: Climax reveal. First Appearance: Final Chamber reveal; exact TO BE REVEALED. Secrets & Mysteries: Whose identity: TO BE REVEALED. Character Development: TO BE REVEALED.',
+    imageUrl: portraitTheOriginal,
+    status: 'AVAILABLE',
+    isPublished: true,
+    isSample: false,
+    order: 9,
+    createdBy: 'system-catalog',
+  },
+];
+
+export interface RelationshipEntry {
+  pair: string;
+  detail: string;
+}
+
+export const OFFICIAL_RELATIONSHIPS: RelationshipEntry[] = [
+  { pair: 'Aditya — Aman', detail: '98% memory match; Original Owner / Current Holder' },
+  { pair: 'Nyra — Aman', detail: 'Sister / brother' },
+  { pair: 'Arjun — Aditya', detail: 'Loyal ally' },
+  { pair: 'Rudra — Project Mnemosyne', detail: 'Director' },
+  { pair: 'Ayan — Aditya', detail: 'Guide who delivered him to Final Chamber' },
+  { pair: 'Kael — Subject 001', detail: 'Knows erased history' },
 ];
 
 export const SAMPLE_ARCHIVE_FILES: ArchiveFile[] = [

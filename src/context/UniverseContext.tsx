@@ -46,7 +46,9 @@ import {
   SAMPLE_VOL1_CONTENT,
 } from '../data/canonicalCatalogue';
 import {
+  applyCollectionOverrides,
   getCatalogueContentLocal,
+  loadAllLocalOverrides,
   resolveStoredPdfUrl,
 } from '../utils/mediaStorage';
 import type {
@@ -93,20 +95,14 @@ interface UniverseContextValue {
 
 const UniverseContext = createContext<UniverseContextValue | undefined>(undefined);
 
-export const DEFAULT_CREATOR_PASSWORDS = [
-  'Daksh2026',
-  'MemoryThief2026',
-  'dakshsharma5b@gmail.com',
-  'Creator2026',
-  'Daksh@2026',
-];
+const DEFAULT_CREATOR_PASSWORD = 'daksh';
 
 const CREATOR_MOCK_USER = {
   uid: 'creator-daksh-bootstrap',
-  email: 'dakshsharma5b@gmail.com',
-  displayName: 'Daksh (Creator)',
+  email: '',
+  displayName: 'Creator Studio',
   emailVerified: true,
-  getIdToken: async () => 'creator-passkey-token',
+  getIdToken: async () => '',
 } as unknown as User;
 
 const PUBLIC_STATUSES = ['AVAILABLE', 'COMING SOON', 'LOCKED'];
@@ -449,17 +445,20 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       })(),
     ]);
 
+    const localOverrides = await loadAllLocalOverrides();
+
     const loadedConfig =
       configRes.status === 'fulfilled' ? configRes.value : null;
     const hasSeededConfig = Boolean(loadedConfig);
-    setSiteConfig(loadedConfig || DEFAULT_SITE_CONFIG);
+    setSiteConfig(localOverrides.siteConfig || loadedConfig || DEFAULT_SITE_CONFIG);
 
     const catDocs =
       catRes.status === 'fulfilled' && Array.isArray(catRes.value)
         ? catRes.value
         : [];
+    let baseCatalogue: CatalogueItem[];
     if (catDocs.length === 0) {
-      setCatalogue(buildCanonicalCatalogue());
+      baseCatalogue = buildCanonicalCatalogue();
       setIsUsingFallbackCatalogue(true);
     } else if (!hasSeededConfig && catDocs.length < 38) {
       // Merge partial Firestore uploads (e.g. Vol 01 PDF/cover) over the canonical 38-volume catalogue
@@ -470,47 +469,72 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       for (const docItem of catDocs) {
         mergedMap.set(docItem.id, docItem);
       }
-      setCatalogue(sortCatalogueItems(Array.from(mergedMap.values())));
+      baseCatalogue = Array.from(mergedMap.values());
       setIsUsingFallbackCatalogue(false);
     } else {
-      setCatalogue(sortCatalogueItems(catDocs));
+      // Ensure any canonical image ES import stays valid if Firestore had legacy /src/assets/ string path
+      baseCatalogue = catDocs;
       setIsUsingFallbackCatalogue(false);
     }
+    const mergedCatalogue = applyCollectionOverrides(
+      baseCatalogue,
+      localOverrides.catalogue,
+    );
+    setCatalogue(sortCatalogueItems(mergedCatalogue));
 
     const charDocs =
       charRes.status === 'fulfilled' && Array.isArray(charRes.value)
         ? charRes.value
         : [];
-    setCharacters(
-      charDocs.length > 0
-        ? [...charDocs].sort((a, b) => a.order - b.order)
-        : !hasSeededConfig
-          ? SAMPLE_CHARACTERS
-          : [],
+    // Always ensure the 9 official PDF characters are registered unless explicitly deleted by creator
+    const nonPlaceholderChars = charDocs.filter(
+      (c) => c.id !== 'char-sample-01' && c.id !== 'char-sample-02',
     );
+    const charMap = new Map<string, CharacterProfile>();
+    for (const official of SAMPLE_CHARACTERS) {
+      charMap.set(official.id, official);
+    }
+    for (const remote of nonPlaceholderChars) {
+      charMap.set(remote.id, remote);
+    }
+    const mergedChars = applyCollectionOverrides(
+      Array.from(charMap.values()),
+      localOverrides.characters,
+    );
+    setCharacters([...mergedChars].sort((a, b) => a.order - b.order));
 
     const archDocs =
       archRes.status === 'fulfilled' && Array.isArray(archRes.value)
         ? archRes.value
         : [];
-    setArchiveFiles(
+    const baseArchive =
       archDocs.length > 0
-        ? [...archDocs].sort((a, b) => a.order - b.order)
+        ? archDocs
         : !hasSeededConfig
           ? SAMPLE_ARCHIVE_FILES
-          : [],
+          : [];
+    const mergedArchive = applyCollectionOverrides(
+      baseArchive,
+      localOverrides.archiveFiles,
     );
+    setArchiveFiles([...mergedArchive].sort((a, b) => a.order - b.order));
 
     const newsDocs =
       newsRes.status === 'fulfilled' && Array.isArray(newsRes.value)
         ? newsRes.value
         : [];
-    setAnnouncements(
+    const baseNews =
       newsDocs.length > 0
-        ? [...newsDocs].sort((a, b) => Number(b.isPinned) - Number(a.isPinned))
+        ? newsDocs
         : !hasSeededConfig
           ? SAMPLE_ANNOUNCEMENTS
-          : [],
+          : [];
+    const mergedNews = applyCollectionOverrides(
+      baseNews,
+      localOverrides.announcements,
+    );
+    setAnnouncements(
+      [...mergedNews].sort((a, b) => Number(b.isPinned) - Number(a.isPinned)),
     );
 
     if (theoryRes.status === 'fulfilled' && Array.isArray(theoryRes.value)) {
@@ -521,24 +545,22 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       pollRes.status === 'fulfilled' && Array.isArray(pollRes.value)
         ? pollRes.value
         : [];
-    setPolls(
-      pollDocs.length > 0
-        ? pollDocs
-        : !hasSeededConfig
-          ? SAMPLE_POLLS
-          : [],
-    );
+    const basePolls =
+      pollDocs.length > 0 ? pollDocs : !hasSeededConfig ? SAMPLE_POLLS : [];
+    setPolls(applyCollectionOverrides(basePolls, localOverrides.polls));
 
     const challengeDocs =
       challengeRes.status === 'fulfilled' && Array.isArray(challengeRes.value)
         ? challengeRes.value
         : [];
-    setChallenges(
+    const baseChallenges =
       challengeDocs.length > 0
         ? challengeDocs
         : !hasSeededConfig
           ? SAMPLE_CHALLENGES
-          : [],
+          : [];
+    setChallenges(
+      applyCollectionOverrides(baseChallenges, localOverrides.challenges),
     );
   }, [authReady, isCreator]);
 
@@ -556,17 +578,10 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     async (password: string): Promise<{ success: boolean; error?: string }> => {
       const trimmed = (password || '').trim();
       if (!trimmed) {
-        return { success: false, error: 'Please enter the creator password.' };
+        return { success: false, error: 'Please enter the password.' };
       }
 
-      const customPass = localStorage.getItem('tmt_custom_creator_pass');
-      const validPasswords = customPass
-        ? [...DEFAULT_CREATOR_PASSWORDS, customPass]
-        : DEFAULT_CREATOR_PASSWORDS;
-
-      const isMatch = validPasswords.some(
-        (p) => p.toLowerCase() === trimmed.toLowerCase() || p === trimmed,
-      );
+      const isMatch = trimmed.toLowerCase() === DEFAULT_CREATOR_PASSWORD;
 
       if (isMatch) {
         localStorage.setItem('tmt_creator_pass_auth', 'true');
@@ -577,20 +592,15 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
 
       return {
         success: false,
-        error:
-          'Invalid creator password. Please verify the code or use the master clearance code.',
+        error: 'Incorrect password. Access denied.',
       };
     },
     [],
   );
 
-  const setCustomCreatorPassword = useCallback((newPass: string) => {
-    const trimmed = (newPass || '').trim();
-    if (trimmed) {
-      localStorage.setItem('tmt_custom_creator_pass', trimmed);
-    } else {
-      localStorage.removeItem('tmt_custom_creator_pass');
-    }
+  const setCustomCreatorPassword = useCallback((_newPass: string) => {
+    // Password is fixed per owner instruction
+    localStorage.removeItem('tmt_custom_creator_pass');
   }, []);
 
   const signOutUser = useCallback(async () => {

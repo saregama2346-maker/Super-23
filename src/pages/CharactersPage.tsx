@@ -2,7 +2,10 @@ import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, ShieldAlert } from 'lucide-react';
 import { useUniverse } from '../context/UniverseContext';
 import { ArtworkImage } from '../components/ArtworkImage';
-import { LOCKED_MEMORY_MESSAGE } from '../data/canonicalCatalogue';
+import {
+  LOCKED_MEMORY_MESSAGE,
+  OFFICIAL_RELATIONSHIPS,
+} from '../data/canonicalCatalogue';
 
 export const CharactersPage: React.FC = () => {
   const { characters, isCreator, loading } = useUniverse();
@@ -18,7 +21,8 @@ export const CharactersPage: React.FC = () => {
       c.name.toLowerCase().includes(q) ||
       c.designation.toLowerCase().includes(q) ||
       c.affiliation.toLowerCase().includes(q) ||
-      c.role.toLowerCase().includes(q)
+      c.role.toLowerCase().includes(q) ||
+      c.summary.toLowerCase().includes(q)
     );
   });
 
@@ -31,14 +35,14 @@ export const CharactersPage: React.FC = () => {
       <div className="border-b border-[#F4F1EA]/10 pb-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
         <div className="space-y-2">
           <p className="text-xs font-mono tracking-widest uppercase text-[#B91C1C]">
-            Personnel Dossiers
+            Official Character Encyclopedia · Locked Reference Portraits
           </p>
           <h1 className="font-editorial text-4xl sm:text-5xl font-semibold text-[#F4F1EA]">
-            Characters
+            Characters ({characters.length})
           </h1>
           <p className="text-sm text-[#A8A29E] max-w-2xl leading-relaxed">
-            Official character profiles with interactive spoiler warnings for
-            late-arc disclosures.
+            Confirmed universe character directory with locked reference portraits
+            and interactive spoiler gates for late-arc disclosures.
           </p>
         </div>
 
@@ -184,6 +188,34 @@ export const CharactersPage: React.FC = () => {
           })}
         </div>
       )}
+
+      {/* Official Relationship Directory */}
+      <section className="border-t border-[#F4F1EA]/10 pt-10 space-y-6">
+        <div className="space-y-1.5">
+          <p className="text-xs font-mono tracking-widest uppercase text-[#B91C1C]">
+            Relationship Directory
+          </p>
+          <h2 className="font-editorial text-3xl font-semibold text-[#F4F1EA]">
+            Confirmed Connections
+          </h2>
+          <p className="text-xs text-[#A8A29E]">
+            Spin-off (8 series), One-shot (10 stories), OVA / special (6), and
+            Archive book (2–3 books) character directories remain TO BE REVEALED.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {OFFICIAL_RELATIONSHIPS.map((rel) => (
+            <div
+              key={rel.pair}
+              className="border border-[#F4F1EA]/12 bg-[#161619] p-5 space-y-1.5"
+            >
+              <p className="font-editorial text-xl text-[#F4F1EA]">{rel.pair}</p>
+              <p className="text-xs text-[#A8A29E] leading-relaxed">{rel.detail}</p>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 };
