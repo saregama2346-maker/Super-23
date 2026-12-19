@@ -23,6 +23,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { db } from '../firebase';
+import { ArtworkImage } from '../components/ArtworkImage';
 import { useUniverse } from '../context/UniverseContext';
 import { LOCKED_MEMORY_MESSAGE } from '../data/canonicalCatalogue';
 import type {
@@ -570,36 +571,48 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
         {loadingContent ? (
           <div className="w-full max-w-2xl aspect-[3/4] bg-[#161619] border border-[#F4F1EA]/10 animate-pulse" />
         ) : lockedMessage ? (
-          <div className="max-w-xl w-full border border-[#F4F1EA]/15 bg-[#161619] p-8 sm:p-12 text-center space-y-6">
-            <div className="w-12 h-12 mx-auto border border-[#B91C1C]/50 bg-[#0E0E10] flex items-center justify-center">
-              <Lock className="w-5 h-5 text-[#B91C1C]" aria-hidden="true" />
+          <div className="max-w-2xl w-full border border-[#F4F1EA]/15 bg-[#161619] p-6 sm:p-10 grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
+            <div className="sm:col-span-4 max-w-[200px] mx-auto w-full">
+              <ArtworkImage
+                src={item.coverUrl}
+                alt={item.title}
+                title={item.title}
+                code={
+                  item.category === 'volume'
+                    ? `VOL. ${String(item.number).padStart(2, '0')}`
+                    : item.category.toUpperCase()
+                }
+                locked
+                aspectClassName="aspect-[3/4]"
+              />
             </div>
-            <div className="space-y-2">
-              <p className="text-xs font-mono tracking-widest uppercase text-[#B91C1C]">
-                Restricted Record · {item.status}
-              </p>
+            <div className="sm:col-span-8 text-center sm:text-left space-y-4">
+              <div className="inline-flex items-center gap-2 text-xs font-mono tracking-widest uppercase text-[#B91C1C]">
+                <Lock className="w-3.5 h-3.5 text-[#B91C1C]" aria-hidden="true" />
+                <span>Restricted Record · {item.status}</span>
+              </div>
               <h2 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#F4F1EA]">
                 {LOCKED_MEMORY_MESSAGE}
               </h2>
-            </div>
-            <p className="text-sm text-[#A8A29E] leading-relaxed">
-              {item.description}
-            </p>
-            <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => onNavigate('/library')}
-                className="px-5 py-2.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
-              >
-                Return to Catalogue
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/newsroom')}
-                className="px-5 py-2.5 border border-[#F4F1EA]/20 hover:border-[#F4F1EA]/50 text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
-              >
-                Check Release News
-              </button>
+              <p className="text-sm text-[#A8A29E] leading-relaxed">
+                {item.description}
+              </p>
+              <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-3">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/library')}
+                  className="px-5 py-2.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+                >
+                  Return to Catalogue
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/newsroom')}
+                  className="px-5 py-2.5 border border-[#F4F1EA]/20 hover:border-[#F4F1EA]/50 text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+                >
+                  Check Release News
+                </button>
+              </div>
             </div>
           </div>
         ) : content ? (
@@ -624,17 +637,48 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
                   zoom={zoom}
                   isFullscreen={isFullscreen}
                   onToggleFullscreen={() => void toggleFullscreen()}
+                  onSwitchToPages={
+                    totalPages > 0 ? () => setViewMode('rtl-single') : undefined
+                  }
+                  onOpenCreatorUpload={() =>
+                    onNavigate('/creator/dashboard?tab=upload')
+                  }
+                  isCreator={isCreator}
                 />
               </Suspense>
             ) : totalPages === 0 ? (
-              <div className="border border-[#F4F1EA]/15 bg-[#161619] p-12 text-center space-y-3">
-                <p className="font-editorial text-2xl text-[#F4F1EA]">
-                  No manga pages uploaded yet
-                </p>
-                <p className="text-sm text-[#A8A29E]">
-                  This edition is marked {item.status}, and pages can be uploaded from
-                  the Creator Studio.
-                </p>
+              <div className="max-w-xl mx-auto border border-[#F4F1EA]/15 bg-[#161619] p-8 sm:p-10 text-center space-y-5">
+                <div className="w-36 mx-auto">
+                  <ArtworkImage
+                    src={item.coverUrl}
+                    alt={item.title}
+                    title={item.title}
+                    code={
+                      item.category === 'volume'
+                        ? `VOL. ${String(item.number).padStart(2, '0')}`
+                        : item.category.toUpperCase()
+                    }
+                    aspectClassName="aspect-[3/4]"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <p className="font-editorial text-2xl text-[#F4F1EA]">
+                    No manga pages uploaded yet
+                  </p>
+                  <p className="text-sm text-[#A8A29E]">
+                    This edition is marked {item.status}, and pages or a PDF edition
+                    can be uploaded from the Creator Studio.
+                  </p>
+                </div>
+                {isCreator && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/creator/dashboard?tab=upload')}
+                    className="px-5 py-2.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+                  >
+                    Upload Pages or PDF
+                  </button>
+                )}
               </div>
             ) : viewMode === 'vertical' ? (
               <div className="flex flex-col items-center space-y-6">

@@ -318,29 +318,41 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                       onClick={() =>
                         onNavigate(`/reader?id=${encodeURIComponent(item.id)}`)
                       }
-                      className="text-left border border-[#F4F1EA]/12 bg-[#161619] hover:border-[#F4F1EA]/35 p-5 flex flex-col justify-between gap-4 transition-colors cursor-pointer group"
+                      className="text-left border border-[#F4F1EA]/12 bg-[#161619] hover:border-[#F4F1EA]/35 flex flex-col justify-between transition-colors cursor-pointer group overflow-hidden"
                     >
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-[11px] font-mono text-[#A8A29E]">
-                          <span>{item.arcTitle}</span>
-                          <span
-                            className={
-                              isAvailable ? 'text-[#F4F1EA]' : 'text-[#B91C1C]'
-                            }
-                          >
-                            {item.status}
-                          </span>
+                      {item.coverUrl && (
+                        <ArtworkImage
+                          src={item.coverUrl}
+                          alt={item.title}
+                          title={item.title}
+                          code={item.category.toUpperCase()}
+                          locked={!isAvailable}
+                          aspectClassName="aspect-[4/3]"
+                        />
+                      )}
+                      <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[11px] font-mono text-[#A8A29E]">
+                            <span>{item.arcTitle}</span>
+                            <span
+                              className={
+                                isAvailable ? 'text-[#F4F1EA]' : 'text-[#B91C1C]'
+                              }
+                            >
+                              {item.status}
+                            </span>
+                          </div>
+                          <h3 className="font-editorial text-xl font-semibold text-[#F4F1EA] group-hover:text-[#B91C1C] transition-colors">
+                            {item.title}
+                          </h3>
+                          <p className="text-xs text-[#A8A29E] line-clamp-3 leading-relaxed">
+                            {item.description}
+                          </p>
                         </div>
-                        <h3 className="font-editorial text-xl font-semibold text-[#F4F1EA] group-hover:text-[#B91C1C] transition-colors">
-                          {item.title}
-                        </h3>
-                        <p className="text-xs text-[#A8A29E] line-clamp-3 leading-relaxed">
-                          {item.description}
-                        </p>
-                      </div>
-                      <div className="pt-3 border-t border-[#F4F1EA]/10 flex items-center justify-between text-[11px] font-mono text-[#A8A29E]">
-                        <span>{item.releaseDate || 'TBA'}</span>
-                        <span>{item.isSample ? 'Placeholder' : 'Official'}</span>
+                        <div className="pt-3 border-t border-[#F4F1EA]/10 flex items-center justify-between text-[11px] font-mono text-[#A8A29E]">
+                          <span>{item.releaseDate || 'TBA'}</span>
+                          <span>{item.isSample ? 'Placeholder' : 'Official'}</span>
+                        </div>
                       </div>
                     </button>
                   );

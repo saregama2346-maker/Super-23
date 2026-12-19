@@ -3,6 +3,7 @@ import { BookOpen, Lock } from 'lucide-react';
 
 interface ArtworkImageProps {
   src?: string;
+  fallbackSrc?: string;
   alt: string;
   title?: string;
   code?: string;
@@ -13,6 +14,7 @@ interface ArtworkImageProps {
 
 export const ArtworkImage: React.FC<ArtworkImageProps> = ({
   src,
+  fallbackSrc,
   alt,
   title,
   code,
@@ -20,13 +22,23 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
   className = '',
   aspectClassName = 'aspect-[3/4]',
 }) => {
+  const [activeSrc, setActiveSrc] = useState(src || fallbackSrc || '');
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setActiveSrc(src || fallbackSrc || '');
     setFailed(false);
-  }, [src]);
+  }, [src, fallbackSrc]);
 
-  const showImage = Boolean(src) && !failed;
+  const handleError = () => {
+    if (fallbackSrc && activeSrc !== fallbackSrc) {
+      setActiveSrc(fallbackSrc);
+      return;
+    }
+    setFailed(true);
+  };
+
+  const showImage = Boolean(activeSrc) && !failed;
 
   return (
     <div
@@ -34,11 +46,11 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
     >
       {showImage ? (
         <img
-          src={src}
+          src={activeSrc}
           alt={alt}
           referrerPolicy="no-referrer"
           loading="lazy"
-          onError={() => setFailed(true)}
+          onError={handleError}
           className={`w-full h-full object-cover transition-transform duration-300 ${
             locked ? 'brightness-[0.35] contrast-125 grayscale' : ''
           }`}

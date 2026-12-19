@@ -17,24 +17,78 @@ interface PdfMangaViewerProps {
   zoom: number;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
+  onSwitchToPages?: () => void;
+  onOpenCreatorUpload?: () => void;
+  isCreator?: boolean;
 }
 
 const DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024; // 4MB chunks stay well below Cloud Run 32MB limit
+
+function assertNotHtmlResponse(res: Response) {
+  const contentType = (res.headers.get('Content-Type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new Error(
+      'This PDF file is missing on the server (404). Please re-upload it from Creator Studio.',
+    );
+  }
+}
+
+async function fetchPdfBytesFull(
+  url: string,
+  signal: AbortSignal,
+  onProgress: (pct: number) => void,
+): Promise<Uint8Array> {
+  const res = await fetch(url, { signal });
+  if (!res.ok) {
+    if (res.status === 404) {
+      throw new Error(
+        'This PDF file could not be found (404). Please re-upload it from Creator Studio.',
+      );
+    }
+    throw new Error(`Failed to load PDF (${res.status}).`);
+  }
+  assertNotHtmlResponse(res);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  onProgress(100);
+  return buf;
+}
 
 async function fetchPdfBytesChunked(
   url: string,
   signal: AbortSignal,
   onProgress: (pct: number) => void,
 ): Promise<Uint8Array> {
+  // Local blob/data URLs should be fetched directly without Range headers
+  if (url.startsWith('blob:') || url.startsWith('data:')) {
+    return await fetchPdfBytesFull(url, signal, onProgress);
+  }
+
   // Probe total byte length with a 1-byte Range request
-  const probeRes = await fetch(url, {
-    headers: { Range: 'bytes=0-0' },
-    signal,
-  });
+  let probeRes: Response;
+  try {
+    probeRes = await fetch(url, {
+      headers: { Range: 'bytes=0-0' },
+      signal,
+    });
+  } catch {
+    return await fetchPdfBytesFull(url, signal, onProgress);
+  }
+
+  if (probeRes.status === 404) {
+    throw new Error(
+      'This PDF file could not be found (404). Please re-upload it from Creator Studio.',
+    );
+  }
+
+  if (probeRes.status === 405 || probeRes.status === 403 || probeRes.status === 416) {
+    return await fetchPdfBytesFull(url, signal, onProgress);
+  }
 
   if (!probeRes.ok && probeRes.status !== 206) {
     throw new Error(`Failed to load PDF (${probeRes.status}).`);
   }
+
+  assertNotHtmlResponse(probeRes);
 
   const contentRange = probeRes.headers.get('Content-Range');
   const match = contentRange?.match(/bytes\s+\d+-\d+\/(\d+)/i);
@@ -205,6 +259,9 @@ export const PdfMangaViewer: React.FC<PdfMangaViewerProps> = ({
   pdfUrl,
   title,
   zoom,
+  onSwitchToPages,
+  onOpenCreatorUpload,
+  isCreator = false,
 }) => {
   const [loadProgress, setLoadProgress] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -339,17 +396,37 @@ export const PdfMangaViewer: React.FC<PdfMangaViewerProps> = ({
         <p className="font-editorial text-2xl text-[#F4F1EA]">
           Could not render PDF edition
         </p>
-        <p className="text-xs text-[#A8A29E]">
+        <p className="text-xs text-[#A8A29E] max-w-md mx-auto leading-relaxed">
           {loadError || 'PDF stream was interrupted.'}
         </p>
-        <button
-          type="button"
-          onClick={() => setReloadNonce((n) => n + 1)}
-          className="px-5 py-2.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer"
-        >
-          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Retry Loading PDF</span>
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="px-5 py-2.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Retry Loading PDF</span>
+          </button>
+          {onSwitchToPages && (
+            <button
+              type="button"
+              onClick={onSwitchToPages}
+              className="px-5 py-2.5 border border-[#F4F1EA]/25 hover:border-[#F4F1EA]/60 text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+            >
+              View Preview Page
+            </button>
+          )}
+          {isCreator && onOpenCreatorUpload && (
+            <button
+              type="button"
+              onClick={onOpenCreatorUpload}
+              className="px-5 py-2.5 border border-[#B91C1C]/60 hover:bg-[#B91C1C]/20 text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+            >
+              Upload PDF in Studio
+            </button>
+          )}
+        </div>
       </div>
     );
   }

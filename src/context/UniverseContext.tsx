@@ -239,6 +239,33 @@ function sortCatalogueItems(items: CatalogueItem[]): CatalogueItem[] {
   });
 }
 
+const mediaReachabilityCache = new Map<string, boolean>();
+
+async function isMediaUrlReachable(url: string): Promise<boolean> {
+  if (!url) return false;
+  if (url.startsWith('/src/assets/')) return false;
+  if (!url.startsWith('/api/media/')) return true;
+
+  if (mediaReachabilityCache.has(url)) {
+    return mediaReachabilityCache.get(url)!;
+  }
+
+  try {
+    const res = await withTimeout(
+      fetch(url, { method: 'GET', headers: { Range: 'bytes=0-0' } }),
+      3000,
+    );
+    const contentType = (res.headers.get('Content-Type') || '').toLowerCase();
+    const ok =
+      (res.ok || res.status === 206) && !contentType.includes('text/html');
+    mediaReachabilityCache.set(url, ok);
+    return ok;
+  } catch {
+    mediaReachabilityCache.set(url, false);
+    return false;
+  }
+}
+
 export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -456,14 +483,20 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       catRes.status === 'fulfilled' && Array.isArray(catRes.value)
         ? catRes.value
         : [];
+    const canonicalCatalogue = buildCanonicalCatalogue();
+    const canonicalMap = new Map<string, CatalogueItem>();
+    for (const item of canonicalCatalogue) {
+      canonicalMap.set(item.id, item);
+    }
+
     let baseCatalogue: CatalogueItem[];
     if (catDocs.length === 0) {
-      baseCatalogue = buildCanonicalCatalogue();
+      baseCatalogue = canonicalCatalogue;
       setIsUsingFallbackCatalogue(true);
     } else if (!hasSeededConfig && catDocs.length < 38) {
       // Merge partial Firestore uploads (e.g. Vol 01 PDF/cover) over the canonical 38-volume catalogue
       const mergedMap = new Map<string, CatalogueItem>();
-      for (const item of buildCanonicalCatalogue()) {
+      for (const item of canonicalCatalogue) {
         mergedMap.set(item.id, item);
       }
       for (const docItem of catDocs) {
@@ -472,12 +505,29 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       baseCatalogue = Array.from(mergedMap.values());
       setIsUsingFallbackCatalogue(false);
     } else {
-      // Ensure any canonical image ES import stays valid if Firestore had legacy /src/assets/ string path
       baseCatalogue = catDocs;
       setIsUsingFallbackCatalogue(false);
     }
+
+    // Replace dead /api/media/ or legacy /src/assets/ cover paths with bundled covers so readers never see 404 covers
+    const sanitizedCatalogue = await Promise.all(
+      baseCatalogue.map(async (item) => {
+        if (!item.coverUrl) return item;
+        if (item.coverUrl.startsWith('/src/assets/') || item.coverUrl.startsWith('/api/media/')) {
+          const alive = await isMediaUrlReachable(item.coverUrl);
+          if (!alive) {
+            return {
+              ...item,
+              coverUrl: canonicalMap.get(item.id)?.coverUrl || '',
+            };
+          }
+        }
+        return item;
+      }),
+    );
+
     const mergedCatalogue = applyCollectionOverrides(
-      baseCatalogue,
+      sanitizedCatalogue,
       localOverrides.catalogue,
     );
     setCatalogue(sortCatalogueItems(mergedCatalogue));
@@ -490,12 +540,26 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     const nonPlaceholderChars = charDocs.filter(
       (c) => c.id !== 'char-sample-01' && c.id !== 'char-sample-02',
     );
-    const charMap = new Map<string, CharacterProfile>();
+    const officialCharMap = new Map<string, CharacterProfile>();
     for (const official of SAMPLE_CHARACTERS) {
-      charMap.set(official.id, official);
+      officialCharMap.set(official.id, official);
     }
+    const charMap = new Map<string, CharacterProfile>(officialCharMap);
     for (const remote of nonPlaceholderChars) {
-      charMap.set(remote.id, remote);
+      const official = officialCharMap.get(remote.id);
+      const imageNeedsFallback =
+        !remote.imageUrl ||
+        remote.imageUrl.startsWith('/src/assets/') ||
+        remote.imageUrl.startsWith('/api/media/');
+      charMap.set(remote.id, {
+        ...remote,
+        imageUrl:
+          imageNeedsFallback && official
+            ? official.imageUrl
+            : remote.imageUrl.startsWith('/src/assets/')
+              ? ''
+              : remote.imageUrl,
+      });
     }
     const mergedChars = applyCollectionOverrides(
       Array.from(charMap.values()),
@@ -648,9 +712,46 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
           6000,
         );
         if (snap.exists()) {
+          const remote = snap.data() as CatalogueContent;
+          const validPages = Array.isArray(remote.pages) ? remote.pages : [];
+          let validPdfUrl = remote.pdfUrl || '';
+          if (validPdfUrl && validPdfUrl.startsWith('/api/media/')) {
+            const pdfAlive = await isMediaUrlReachable(validPdfUrl);
+            if (!pdfAlive) {
+              validPdfUrl = '';
+            }
+          }
+          if (validPages.length === 0 && !validPdfUrl) {
+            if (item.id === 'vol-01') {
+              return {
+                locked: false,
+                content: {
+                  ...SAMPLE_VOL1_CONTENT,
+                  sampleNotice: remote.pdfUrl
+                    ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio to enable full PDF reading.'
+                    : SAMPLE_VOL1_CONTENT.sampleNotice,
+                },
+              };
+            }
+            return {
+              locked: false,
+              content: {
+                ...remote,
+                pages: [],
+                pdfUrl: '',
+                sampleNotice: remote.pdfUrl
+                  ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio.'
+                  : remote.sampleNotice || 'No pages have been uploaded to this edition yet.',
+              },
+            };
+          }
           return {
             locked: false,
-            content: snap.data() as CatalogueContent,
+            content: {
+              ...remote,
+              pages: validPages,
+              pdfUrl: validPdfUrl,
+            },
           };
         }
         if (item.id === 'vol-01') {
@@ -708,7 +809,31 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
             contentPath,
           );
           if (restContent) {
-            return { locked: false, content: restContent };
+            const validPages = Array.isArray(restContent.pages) ? restContent.pages : [];
+            let validPdfUrl = restContent.pdfUrl || '';
+            if (validPdfUrl && validPdfUrl.startsWith('/api/media/')) {
+              const pdfAlive = await isMediaUrlReachable(validPdfUrl);
+              if (!pdfAlive) {
+                validPdfUrl = '';
+              }
+            }
+            if (validPages.length > 0 || validPdfUrl) {
+              return {
+                locked: false,
+                content: { ...restContent, pages: validPages, pdfUrl: validPdfUrl },
+              };
+            }
+            if (item.id === 'vol-01') {
+              return {
+                locked: false,
+                content: {
+                  ...SAMPLE_VOL1_CONTENT,
+                  sampleNotice: restContent.pdfUrl
+                    ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio to enable full PDF reading.'
+                    : SAMPLE_VOL1_CONTENT.sampleNotice,
+                },
+              };
+            }
           }
           if (item.id === 'vol-01') {
             return { locked: false, content: SAMPLE_VOL1_CONTENT };

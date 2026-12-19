@@ -428,27 +428,38 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
             <div className="space-y-4">
               {highlightedCharacters.map((char) => (
-                <div
+                <button
                   key={char.id}
-                  className="border border-[#F4F1EA]/12 bg-[#161619] p-5 space-y-2"
+                  type="button"
+                  onClick={() => onNavigate('/characters')}
+                  className="w-full text-left border border-[#F4F1EA]/12 bg-[#161619] hover:border-[#F4F1EA]/30 p-4 flex items-start gap-4 transition-colors cursor-pointer"
                 >
-                  <div className="flex items-center justify-between text-xs font-mono text-[#A8A29E]">
-                    <span>{char.designation}</span>
-                    <span>{char.status}</span>
-                  </div>
-                  <h3 className="font-editorial text-xl font-semibold text-[#F4F1EA]">
-                    {char.name}
-                  </h3>
-                  <p className="text-xs text-[#A8A29E] leading-relaxed">
-                    {char.summary}
-                  </p>
-                  {char.spoilerWarning && (
-                    <p className="text-[11px] font-mono text-[#B91C1C] inline-flex items-center gap-1.5 pt-1">
-                      <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Spoiler protection active in Characters</span>
-                    </p>
+                  {char.imageUrl && (
+                    <img
+                      src={char.imageUrl}
+                      alt={char.name}
+                      className="w-16 h-20 object-cover object-top border border-[#F4F1EA]/12 shrink-0 bg-[#0E0E10]"
+                    />
                   )}
-                </div>
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[#A8A29E]">
+                      <span className="truncate">{char.designation}</span>
+                      <span className="shrink-0">{char.status}</span>
+                    </div>
+                    <h3 className="font-editorial text-xl font-semibold text-[#F4F1EA]">
+                      {char.name}
+                    </h3>
+                    <p className="text-xs text-[#A8A29E] line-clamp-2 leading-relaxed">
+                      {char.summary}
+                    </p>
+                    {char.spoilerWarning && (
+                      <p className="text-[11px] font-mono text-[#B91C1C] inline-flex items-center gap-1.5 pt-0.5">
+                        <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Spoiler protection active</span>
+                      </p>
+                    )}
+                  </div>
+                </button>
               ))}
 
               <button
