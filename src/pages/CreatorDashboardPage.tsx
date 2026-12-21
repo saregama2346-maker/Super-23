@@ -706,19 +706,46 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       if (isCloudAdmin) {
         const now = serverTimestamp();
         const existingSnap = await getDoc(doc(db, 'catalogue', cleanId));
-        const firestorePayload = {
-          ...itemForStore,
+        const mutableFields = {
+          category: itemForStore.category,
+          number: itemForStore.number,
+          arcNumber: itemForStore.arcNumber,
+          arcTitle: itemForStore.arcTitle,
+          title: itemForStore.title,
+          subtitle: itemForStore.subtitle,
+          description: itemForStore.description,
+          status: itemForStore.status,
+          isPublished: itemForStore.isPublished,
+          isSample: itemForStore.isSample,
           coverUrl: itemForStore.coverUrl.slice(0, 1200),
+          coverStoragePath: itemForStore.coverStoragePath,
+          releaseDate: itemForStore.releaseDate,
+          scheduledAt: itemForStore.scheduledAt,
+          pageCount: itemForStore.pageCount,
+          hasPdf: itemForStore.hasPdf,
           updatedAt: now,
         };
         if (existingSnap.exists()) {
-          await updateDoc(doc(db, 'catalogue', cleanId), firestorePayload);
+          await updateDoc(doc(db, 'catalogue', cleanId), mutableFields);
         } else {
           await setDoc(doc(db, 'catalogue', cleanId), {
-            ...firestorePayload,
+            id: cleanId,
+            ...mutableFields,
             createdBy: user.uid,
             createdAt: now,
           });
+        }
+        if (itemForStore.coverUrl.startsWith('fsmedia:')) {
+          const mediaAssetId = itemForStore.coverUrl.slice('fsmedia:'.length);
+          try {
+            await updateDoc(doc(db, 'publicMedia', mediaAssetId), {
+              isPublished: Boolean(itemForStore.isPublished),
+              updatedBy: user.uid,
+              updatedAt: now,
+            });
+          } catch {
+            // Non-fatal if cover media doc not created yet
+          }
         }
         if (fullItem.isPublished && fullItem.status === 'AVAILABLE') {
           await promoteVaultMediaIfNeeded(cleanId);
@@ -806,18 +833,25 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       };
       await upsertLocalRecord('catalogue', updatedItem);
 
-      if (!isPasswordSession) {
+      if (isCloudAdmin) {
         try {
-          const existingSnap = await getDoc(doc(db, 'catalogue', item.id));
-          if (existingSnap.exists()) {
-            await updateDoc(doc(db, 'catalogue', item.id), {
-              status: nextStatus,
+          await ensureCatalogueDocExists(item);
+          const now = serverTimestamp();
+          await updateDoc(doc(db, 'catalogue', item.id), {
+            status: nextStatus,
+            isPublished: nextPublished,
+            updatedAt: now,
+          });
+          if (item.coverStoragePath?.startsWith('publicMedia/')) {
+            const assetId = item.coverStoragePath.slice('publicMedia/'.length);
+            await updateDoc(doc(db, 'publicMedia', assetId), {
               isPublished: nextPublished,
-              updatedAt: serverTimestamp(),
-            });
-            if (nextPublished && nextStatus === 'AVAILABLE') {
-              await promoteVaultMediaIfNeeded(item.id);
-            }
+              updatedBy: user.uid,
+              updatedAt: now,
+            }).catch(() => undefined);
+          }
+          if (nextPublished && nextStatus === 'AVAILABLE') {
+            await promoteVaultMediaIfNeeded(item.id);
           }
         } catch (err) {
           console.warn('Firestore status sync skipped (saved locally):', err);
@@ -1710,15 +1744,30 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       if (isCloudAdmin) {
         const now = serverTimestamp();
         const existingSnap = await getDoc(doc(db, 'characters', id));
-        const fsPayload = {
-          ...payload,
+        const mutableFields = {
+          name: payload.name,
+          designation: payload.designation,
+          role: payload.role,
+          affiliation: payload.affiliation,
+          summary: payload.summary,
+          spoilerWarning: payload.spoilerWarning,
+          spoilerDetails: payload.spoilerDetails,
           imageUrl: payload.imageUrl.slice(0, 1200),
+          status: payload.status,
+          isPublished: payload.isPublished,
+          isSample: payload.isSample,
+          order: payload.order,
           updatedAt: now,
         };
         if (existingSnap.exists()) {
-          await updateDoc(doc(db, 'characters', id), fsPayload);
+          await updateDoc(doc(db, 'characters', id), mutableFields);
         } else {
-          await setDoc(doc(db, 'characters', id), { ...fsPayload, createdAt: now });
+          await setDoc(doc(db, 'characters', id), {
+            id,
+            ...mutableFields,
+            createdBy: user.uid,
+            createdAt: now,
+          });
         }
       }
       setCharForm({
@@ -1782,10 +1831,30 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       if (isCloudAdmin) {
         const now = serverTimestamp();
         const existingSnap = await getDoc(doc(db, 'archiveFiles', id));
+        const mutableFields = {
+          code: payload.code,
+          category: payload.category,
+          title: payload.title,
+          dateLabel: payload.dateLabel,
+          classification: payload.classification,
+          summary: payload.summary,
+          details: payload.details,
+          imageUrl: payload.imageUrl,
+          status: payload.status,
+          isPublished: payload.isPublished,
+          isSample: payload.isSample,
+          order: payload.order,
+          updatedAt: now,
+        };
         if (existingSnap.exists()) {
-          await updateDoc(doc(db, 'archiveFiles', id), { ...payload, updatedAt: now });
+          await updateDoc(doc(db, 'archiveFiles', id), mutableFields);
         } else {
-          await setDoc(doc(db, 'archiveFiles', id), { ...payload, createdAt: now, updatedAt: now });
+          await setDoc(doc(db, 'archiveFiles', id), {
+            id,
+            ...mutableFields,
+            createdBy: user.uid,
+            createdAt: now,
+          });
         }
       }
       setArchiveForm({
@@ -1826,14 +1895,29 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     };
     try {
       await upsertLocalRecord('announcements', payload);
-      if (!isPasswordSession) {
+      if (isCloudAdmin) {
         try {
           const now = serverTimestamp();
           const existingSnap = await getDoc(doc(db, 'announcements', id));
+          const mutableFields = {
+            category: payload.category,
+            title: payload.title,
+            excerpt: payload.excerpt,
+            body: payload.body,
+            releaseDate: payload.releaseDate,
+            isPinned: payload.isPinned,
+            isPublished: payload.isPublished,
+            updatedAt: now,
+          };
           if (existingSnap.exists()) {
-            await updateDoc(doc(db, 'announcements', id), { ...payload, updatedAt: now });
+            await updateDoc(doc(db, 'announcements', id), mutableFields);
           } else {
-            await setDoc(doc(db, 'announcements', id), { ...payload, createdAt: now, updatedAt: now });
+            await setDoc(doc(db, 'announcements', id), {
+              id,
+              ...mutableFields,
+              createdBy: user.uid,
+              createdAt: now,
+            });
           }
         } catch (err) {
           console.warn('Firestore news sync skipped (saved locally):', err);
@@ -2088,15 +2172,34 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
           coverUrl: nextCoverUrl.slice(0, 1200),
           coverStoragePath: nextCoverPath.slice(0, 500),
         };
+        const mutableCatFields = {
+          category: fsItem.category,
+          number: Number(fsItem.number) || 0,
+          arcNumber: Number(fsItem.arcNumber) || 0,
+          arcTitle: (fsItem.arcTitle || '').slice(0, 120),
+          title: (fsItem.title || 'Untitled').slice(0, 160),
+          subtitle: (fsItem.subtitle || '').slice(0, 200),
+          description: (fsItem.description || '').slice(0, 2500),
+          status: fsItem.status,
+          isPublished: Boolean(fsItem.isPublished),
+          isSample: Boolean(fsItem.isSample),
+          coverUrl: fsItem.coverUrl,
+          coverStoragePath: fsItem.coverStoragePath || '',
+          releaseDate: (fsItem.releaseDate || 'TBA').slice(0, 40),
+          scheduledAt: (fsItem.scheduledAt || '').slice(0, 40),
+          pageCount: Number(fsItem.pageCount) || 0,
+          hasPdf: Boolean(fsItem.hasPdf),
+          updatedAt: now,
+        };
         const snap = await getDoc(doc(db, 'catalogue', cleanId));
         if (snap.exists()) {
-          await updateDoc(doc(db, 'catalogue', cleanId), { ...fsItem, updatedAt: now });
+          await updateDoc(doc(db, 'catalogue', cleanId), mutableCatFields);
         } else {
           await setDoc(doc(db, 'catalogue', cleanId), {
-            ...fsItem,
+            id: cleanId,
+            ...mutableCatFields,
             createdBy: user.uid,
             createdAt: now,
-            updatedAt: now,
           });
         }
         await upsertLocalRecord('catalogue', fsItem);
@@ -2116,15 +2219,30 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
           );
         }
         const fsChar = { ...ch, imageUrl: nextImg.slice(0, 1200) };
+        const mutableCharFields = {
+          name: fsChar.name,
+          designation: fsChar.designation,
+          role: fsChar.role,
+          affiliation: fsChar.affiliation,
+          summary: fsChar.summary,
+          spoilerWarning: Boolean(fsChar.spoilerWarning),
+          spoilerDetails: fsChar.spoilerDetails,
+          imageUrl: fsChar.imageUrl,
+          status: fsChar.status,
+          isPublished: Boolean(fsChar.isPublished),
+          isSample: Boolean(fsChar.isSample),
+          order: Number(fsChar.order) || 1,
+          updatedAt: now,
+        };
         const snap = await getDoc(doc(db, 'characters', ch.id));
         if (snap.exists()) {
-          await updateDoc(doc(db, 'characters', ch.id), { ...fsChar, updatedAt: now });
+          await updateDoc(doc(db, 'characters', ch.id), mutableCharFields);
         } else {
           await setDoc(doc(db, 'characters', ch.id), {
-            ...fsChar,
+            id: ch.id,
+            ...mutableCharFields,
             createdBy: user.uid,
             createdAt: now,
-            updatedAt: now,
           });
         }
         await upsertLocalRecord('characters', fsChar);
@@ -2144,15 +2262,30 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
           );
         }
         const fsArch = { ...af, imageUrl: nextImg.slice(0, 1200) };
+        const mutableArchFields = {
+          code: fsArch.code,
+          category: fsArch.category,
+          title: fsArch.title,
+          dateLabel: fsArch.dateLabel,
+          classification: fsArch.classification,
+          summary: fsArch.summary,
+          details: fsArch.details,
+          imageUrl: fsArch.imageUrl,
+          status: fsArch.status,
+          isPublished: Boolean(fsArch.isPublished),
+          isSample: Boolean(fsArch.isSample),
+          order: Number(fsArch.order) || 1,
+          updatedAt: now,
+        };
         const snap = await getDoc(doc(db, 'archiveFiles', af.id));
         if (snap.exists()) {
-          await updateDoc(doc(db, 'archiveFiles', af.id), { ...fsArch, updatedAt: now });
+          await updateDoc(doc(db, 'archiveFiles', af.id), mutableArchFields);
         } else {
           await setDoc(doc(db, 'archiveFiles', af.id), {
-            ...fsArch,
+            id: af.id,
+            ...mutableArchFields,
             createdBy: user.uid,
             createdAt: now,
-            updatedAt: now,
           });
         }
         await upsertLocalRecord('archiveFiles', fsArch);

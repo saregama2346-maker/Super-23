@@ -701,7 +701,20 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [authReady, reloadAllData]);
 
   const signInWithGoogle = useCallback(async () => {
-    const cred = await signInWithPopup(auth, googleProvider);
+    let cred;
+    try {
+      cred = await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      const msg = err instanceof Error ? err.message : '';
+      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'thememoryverse.vercel.app';
+        throw new Error(
+          `Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains to enable Cloud Publishing on this domain.`,
+        );
+      }
+      throw err;
+    }
     const signedUser = cred.user;
     const isBootstrap =
       signedUser.emailVerified &&
