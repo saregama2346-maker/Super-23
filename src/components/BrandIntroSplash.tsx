@@ -7,6 +7,9 @@ interface BrandIntroSplashProps {
   currentPath: string;
 }
 
+const INTRO_DURATION_MS = 32200; // 30s longer than original 2.2s intro
+const EXIT_TRANSITION_MS = 900;
+
 export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
   currentPath,
 }) => {
@@ -27,6 +30,7 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
     }
     return 'enter';
   });
+  const [elapsedMs, setElapsedMs] = useState(0);
 
   const finishIntro = () => {
     try {
@@ -44,15 +48,21 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
     }
     if (phase === 'done') return;
 
+    const startTime = Date.now();
+    const tickTimer = window.setInterval(() => {
+      setElapsedMs(Math.min(INTRO_DURATION_MS, Date.now() - startTime));
+    }, 100);
+
     const exitTimer = window.setTimeout(() => {
       setPhase('exit');
-    }, 2200);
+    }, INTRO_DURATION_MS);
 
     const doneTimer = window.setTimeout(() => {
       finishIntro();
-    }, 3100);
+    }, INTRO_DURATION_MS + EXIT_TRANSITION_MS);
 
     return () => {
+      window.clearInterval(tickTimer);
       window.clearTimeout(exitTimer);
       window.clearTimeout(doneTimer);
     };
@@ -135,14 +145,36 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
 
         {/* Editorial Title with Prismatic Shimmer */}
         <div className="text-center space-y-2.5 tmt-intro-text">
-          <h2 className="font-editorial text-4xl sm:text-5xl font-bold tracking-[0.16em] bg-clip-text text-transparent bg-gradient-to-r from-[#F4F1EA] via-[#FCE7F3] to-[#E0E7FF] drop-shadow-[0_2px_12px_rgba(255,255,255,0.2)]">
+          <p className="text-[11px] sm:text-xs font-mono tracking-[0.28em] uppercase text-[#22D3EE]">
             THE MEMORY THIEF
+          </p>
+          <h2
+            className="font-editorial text-3xl sm:text-5xl font-bold tracking-[0.16em] uppercase bg-clip-text text-transparent tmt-memory-shimmer-text drop-shadow-[0_2px_12px_rgba(255,255,255,0.18)]"
+            style={{
+              backgroundImage:
+                'linear-gradient(90deg, #F4F1EA 0%, #FF2E63 25%, #F4F1EA 50%, #22D3EE 75%, #F4F1EA 100%)',
+            }}
+          >
+            NEW MEMORY LOADING
           </h2>
-          <p className="font-editorial italic text-base sm:text-xl text-[#F4F1EA]/85 tracking-wide">
+          <p className="font-editorial italic text-base sm:text-lg text-[#F4F1EA]/80 tracking-wide">
             Some memories were never yours.
           </p>
-          <p className="text-[11px] font-mono tracking-[0.25em] uppercase text-[#A8A29E]/80 pt-1">
-            Official Manga Universe · 38 Volumes · 5 Arcs
+
+          {/* Animated Prismatic Loading Bar synced to 32s */}
+          <div className="w-56 sm:w-72 h-1.5 mx-auto mt-4 bg-[#1D1D24] border border-white/10 overflow-hidden">
+            <div
+              className="h-full transition-[width] duration-150 ease-linear"
+              style={{
+                width: `${Math.min(100, Math.round((elapsedMs / INTRO_DURATION_MS) * 100))}%`,
+                background:
+                  'linear-gradient(90deg, #FF2E63 0%, #A855F7 50%, #06B6D4 100%)',
+              }}
+            />
+          </div>
+          <p className="text-[11px] font-mono tracking-[0.22em] uppercase text-[#A8A29E]/80 tabular-nums pt-1">
+            {Math.min(100, Math.round((elapsedMs / INTRO_DURATION_MS) * 100))}% ·{' '}
+            {Math.max(0, Math.ceil((INTRO_DURATION_MS - elapsedMs) / 1000))}s
           </p>
         </div>
 

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { BookOpen, Lock, Search } from 'lucide-react';
 import { useUniverse } from '../context/UniverseContext';
 import { ArtworkImage } from '../components/ArtworkImage';
+import { MemoryLoadingScreen } from '../components/MemoryLoadingScreen';
 import { MAIN_ARCS } from '../data/canonicalCatalogue';
 import type { CatalogueCategory, ContentStatus } from '../types';
 
@@ -183,14 +184,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
 
       {/* Results */}
       {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-            <div
-              key={n}
-              className="aspect-[3/4] bg-[#161619] border border-[#F4F1EA]/10 animate-pulse"
-            />
-          ))}
-        </div>
+        <MemoryLoadingScreen
+          title="NEW MEMORY LOADING"
+          subtitle="Indexing the 38-volume catalogue"
+          className="w-full min-h-[340px]"
+        />
       ) : filteredItems.length === 0 ? (
         <div className="border border-[#F4F1EA]/12 bg-[#161619] p-12 text-center space-y-3">
           <p className="font-editorial text-2xl text-[#F4F1EA]">

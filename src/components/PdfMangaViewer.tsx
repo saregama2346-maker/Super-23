@@ -3,9 +3,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  FileText,
   RefreshCw,
 } from 'lucide-react';
+import { MemoryLoadingScreen } from './MemoryLoadingScreen';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
@@ -370,23 +370,12 @@ export const PdfMangaViewer: React.FC<PdfMangaViewerProps> = ({
 
   if (loading) {
     return (
-      <div className="border border-[#F4F1EA]/15 bg-[#161619] p-10 text-center space-y-4">
-        <FileText className="w-8 h-8 text-[#B91C1C] mx-auto" aria-hidden="true" />
-        <div className="space-y-2 max-w-md mx-auto">
-          <p className="font-editorial text-2xl text-[#F4F1EA]">
-            Loading Official PDF Edition
-          </p>
-          <p className="text-xs font-mono text-[#A8A29E] tabular-nums">
-            Streaming securely in 4MB segments · {loadProgress}%
-          </p>
-          <div className="h-1.5 w-full bg-[#0E0E10]">
-            <div
-              className="h-1.5 bg-[#B91C1C] transition-all"
-              style={{ width: `${loadProgress}%` }}
-            />
-          </div>
-        </div>
-      </div>
+      <MemoryLoadingScreen
+        title="NEW MEMORY LOADING"
+        subtitle={`Streaming PDF edition — ${title}`}
+        progress={loadProgress}
+        className="w-full min-h-[380px]"
+      />
     );
   }
 

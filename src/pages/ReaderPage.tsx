@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { db } from '../firebase';
 import { ArtworkImage } from '../components/ArtworkImage';
+import { BookOpenTransition } from '../components/BookOpenTransition';
+import { MemoryLoadingScreen } from '../components/MemoryLoadingScreen';
 import { useUniverse } from '../context/UniverseContext';
 import { LOCKED_MEMORY_MESSAGE } from '../data/canonicalCatalogue';
 import type {
@@ -55,8 +57,17 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
     catalogue[0];
 
   const [loadingContent, setLoadingContent] = useState(true);
+  const [showBookOpening, setShowBookOpening] = useState(true);
   const [lockedMessage, setLockedMessage] = useState<string | null>(null);
   const [content, setContent] = useState<CatalogueContent | null>(null);
+
+  useEffect(() => {
+    setShowBookOpening(true);
+  }, [itemId]);
+
+  const handleFinishBookOpening = useCallback(() => {
+    setShowBookOpening(false);
+  }, []);
 
   const [pageIndex, setPageIndex] = useState(0);
   const [zoom, setZoom] = useState(100);
@@ -566,10 +577,29 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
         </div>
       )}
 
+      {/* 3D Hardcover Book Opening Transition */}
+      {showBookOpening && (
+        <BookOpenTransition
+          key={item.id}
+          title={item.title}
+          code={
+            item.category === 'volume'
+              ? `VOL. ${String(item.number).padStart(2, '0')}`
+              : item.category.toUpperCase()
+          }
+          coverUrl={item.coverUrl}
+          onComplete={handleFinishBookOpening}
+        />
+      )}
+
       {/* Main Reader Viewport */}
       <div className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6">
         {loadingContent ? (
-          <div className="w-full max-w-2xl aspect-[3/4] bg-[#161619] border border-[#F4F1EA]/10 animate-pulse" />
+          <MemoryLoadingScreen
+            title="NEW MEMORY LOADING"
+            subtitle={`Opening ${item.title}`}
+            className="w-full max-w-2xl min-h-[420px]"
+          />
         ) : lockedMessage ? (
           <div className="max-w-2xl w-full border border-[#F4F1EA]/15 bg-[#161619] p-6 sm:p-10 grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
             <div className="sm:col-span-4 max-w-[200px] mx-auto w-full">
@@ -626,9 +656,11 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
             {viewMode === 'pdf' && content.pdfUrl ? (
               <Suspense
                 fallback={
-                  <div className="border border-[#F4F1EA]/15 bg-[#161619] p-12 text-center text-xs font-mono text-[#A8A29E]">
-                    Initializing PDF Manga Reader...
-                  </div>
+                  <MemoryLoadingScreen
+                    title="NEW MEMORY LOADING"
+                    subtitle={`Preparing PDF edition — ${item.title}`}
+                    className="w-full min-h-[380px]"
+                  />
                 }
               >
                 <PdfMangaViewer
