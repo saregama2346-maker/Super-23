@@ -1,0 +1,527 @@
+import {
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  collection,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { db, firebaseConfig } from '../firebase';
+
+const REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+
+const MAX_PUBLIC_MEDIA_CHARS = 700_000;
+const PDF_RAW_CHUNK_BYTES = 480 * 1024; // ~640KB base64, safely below 750KB rule cap & 1MB Firestore doc limit
+const MAX_PDF_CHUNKS = 500;
+const PARALLEL_BATCH_SIZE = 4;
+
+const publicMediaCache = new Map<string, string>();
+const pageDataUrlCache = new Map<string, string>();
+const pdfBlobUrlCache = new Map<string, string>();
+
+export function sanitizeFsId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return cleaned || `asset_${Date.now()}`;
+}
+
+export function isCloudMediaRef(url?: string | null): boolean {
+  if (!url) return false;
+  return (
+    url.startsWith('fsmedia:') ||
+    url.startsWith('fschunk:') ||
+    url.startsWith('fschunkpage:')
+  );
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, i + step);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function padChunkIndex(idx: number): string {
+  return String(idx).padStart(3, '0');
+}
+
+function extractMimeFromDataUrl(dataUrl: string, fallback = 'image/webp'): string {
+  const match = dataUrl.match(/^data:([^;]+);base64,/i);
+  return match?.[1]?.slice(0, 64) || fallback;
+}
+
+async function fetchRestDocFields(docPath: string): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await fetch(`${REST_BASE}/${docPath}?key=${firebaseConfig.apiKey}`);
+    if (!res.ok) return null;
+    const json = (await res.json()) as { fields?: Record<string, Record<string, unknown>> };
+    if (!json.fields) return null;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      if ('stringValue' in v) out[k] = v.stringValue;
+      else if ('booleanValue' in v) out[k] = v.booleanValue;
+      else if ('integerValue' in v) out[k] = Number(v.integerValue);
+      else if ('doubleValue' in v) out[k] = Number(v.doubleValue);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ensures an image data URL stays comfortably below Firestore's 750KB field cap.
+ * Progressively lowers resolution/quality only when needed.
+ */
+export async function compressDataUrlForFirestore(
+  inputDataUrl: string,
+  maxChars = MAX_PUBLIC_MEDIA_CHARS,
+  startMaxDim = 1100,
+): Promise<{ dataUrl: string; mimeType: string }> {
+  if (!inputDataUrl.startsWith('data:image/')) {
+    return {
+      dataUrl: inputDataUrl,
+      mimeType: extractMimeFromDataUrl(inputDataUrl, 'image/jpeg'),
+    };
+  }
+  if (inputDataUrl.length <= maxChars) {
+    return {
+      dataUrl: inputDataUrl,
+      mimeType: extractMimeFromDataUrl(inputDataUrl, 'image/webp'),
+    };
+  }
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const dims = [startMaxDim, 960, 820, 700, 580];
+        const qualities = [0.82, 0.72, 0.62, 0.52, 0.42];
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not prepare image compressor canvas.'));
+          return;
+        }
+
+        for (let dIdx = 0; dIdx < dims.length; dIdx++) {
+          const maxDim = dims[dIdx];
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          for (const q of qualities) {
+            let candidate = canvas.toDataURL('image/webp', q);
+            if (!candidate.startsWith('data:image/webp')) {
+              candidate = canvas.toDataURL('image/jpeg', q);
+            }
+            if (candidate.length <= maxChars) {
+              resolve({
+                dataUrl: candidate,
+                mimeType: extractMimeFromDataUrl(candidate, 'image/webp'),
+              });
+              return;
+            }
+          }
+        }
+
+        // Last-resort JPEG at 500px / 0.35 quality
+        const ratio = Math.min(1, 500 / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * ratio));
+        canvas.height = Math.max(1, Math.round(img.height * ratio));
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const fallback = canvas.toDataURL('image/jpeg', 0.35);
+        if (fallback.length > maxChars) {
+          reject(new Error('Image is still too large after compression. Try a smaller image.'));
+          return;
+        }
+        resolve({ dataUrl: fallback, mimeType: 'image/jpeg' });
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('Image compression failed.'));
+      }
+    };
+    img.onerror = () => reject(new Error('Could not decode image for cloud upload.'));
+    img.src = inputDataUrl;
+  });
+}
+
+/**
+ * Stores a cover, character portrait, or archive image inside publicMedia/{assetId}.
+ * Returns the short reference string `fsmedia:{assetId}`.
+ */
+export async function uploadPublicMediaToFirestore(
+  rawAssetId: string,
+  kind: 'cover' | 'character' | 'archive',
+  dataUrl: string,
+  isPublished: boolean,
+  uid: string,
+): Promise<string> {
+  const assetId = sanitizeFsId(rawAssetId);
+  const { dataUrl: compressed, mimeType } = await compressDataUrlForFirestore(
+    dataUrl,
+    MAX_PUBLIC_MEDIA_CHARS,
+    kind === 'character' ? 960 : 1100,
+  );
+
+  await setDoc(doc(db, 'publicMedia', assetId), {
+    assetId,
+    kind,
+    mimeType,
+    data: compressed,
+    isPublished: Boolean(isPublished),
+    updatedBy: uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  const refUrl = `fsmedia:${assetId}`;
+  publicMediaCache.set(assetId, compressed);
+  return refUrl;
+}
+
+/**
+ * Resolves `fsmedia:{assetId}` to a crisp data URL (cached in memory).
+ */
+export async function fetchPublicMediaUrl(refUrl: string): Promise<string> {
+  if (!refUrl || !refUrl.startsWith('fsmedia:')) return refUrl;
+  const assetId = sanitizeFsId(refUrl.slice('fsmedia:'.length));
+  if (publicMediaCache.has(assetId)) {
+    return publicMediaCache.get(assetId)!;
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'publicMedia', assetId));
+    if (snap.exists()) {
+      const data = snap.data()?.data;
+      if (typeof data === 'string' && data.startsWith('data:')) {
+        publicMediaCache.set(assetId, data);
+        return data;
+      }
+    }
+  } catch {
+    // Fall back to public REST GET
+  }
+
+  const restFields = await fetchRestDocFields(`publicMedia/${assetId}`);
+  if (typeof restFields?.data === 'string' && restFields.data.startsWith('data:')) {
+    publicMediaCache.set(assetId, restFields.data);
+    return restFields.data;
+  }
+
+  return '';
+}
+
+/**
+ * Splits a PDF Blob/File into <=480KB raw chunks (base64 <=640KB chars) and uploads
+ * them to catalogue/{itemId}/mediaChunks/pdf_000..NNN so EVERY device can read it.
+ */
+export async function uploadPdfChunksToFirestore(
+  itemId: string,
+  file: Blob,
+  fileName: string,
+  uid: string,
+  onProgress?: (pct: number) => void,
+): Promise<{ pdfUrl: string; pdfStoragePath: string; totalChunks: number }> {
+  const safeItemId = sanitizeFsId(itemId);
+  const safeFileName = (fileName || 'edition.pdf')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 120);
+  const buffer = new Uint8Array(await file.arrayBuffer());
+  const totalChunks = Math.max(1, Math.ceil(buffer.byteLength / PDF_RAW_CHUNK_BYTES));
+
+  if (totalChunks > MAX_PDF_CHUNKS) {
+    throw new Error(`PDF is too large for cloud chunked storage (${totalChunks} chunks > ${MAX_PDF_CHUNKS}).`);
+  }
+
+  const chunksCol = collection(db, 'catalogue', safeItemId, 'mediaChunks');
+  let completed = 0;
+
+  for (let start = 0; start < totalChunks; start += PARALLEL_BATCH_SIZE) {
+    const batchTasks: Promise<void>[] = [];
+    for (
+      let idx = start;
+      idx < Math.min(totalChunks, start + PARALLEL_BATCH_SIZE);
+      idx++
+    ) {
+      const byteStart = idx * PDF_RAW_CHUNK_BYTES;
+      const byteEnd = Math.min(buffer.byteLength, byteStart + PDF_RAW_CHUNK_BYTES);
+      const slice = buffer.subarray(byteStart, byteEnd);
+      const base64Data = uint8ToBase64(slice);
+      const chunkId = `pdf_${padChunkIndex(idx)}`;
+
+      batchTasks.push(
+        setDoc(doc(chunksCol, chunkId), {
+          itemId: safeItemId,
+          kind: 'pdf',
+          assetKey: 'pdf',
+          chunkIndex: idx,
+          totalChunks,
+          mimeType: 'application/pdf',
+          data: base64Data,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        }).then(() => {
+          completed += 1;
+          onProgress?.(Math.min(99, Math.round((completed / totalChunks) * 100)));
+        }),
+      );
+    }
+    await Promise.all(batchTasks);
+  }
+
+  // Delete any leftover chunks from an older, larger PDF
+  try {
+    const existingSnap = await getDocs(query(chunksCol, where('kind', '==', 'pdf')));
+    const deletes: Promise<void>[] = [];
+    for (const d of existingSnap.docs) {
+      const cIdx = Number(d.data()?.chunkIndex);
+      if (!Number.isNaN(cIdx) && cIdx >= totalChunks) {
+        deletes.push(deleteDoc(d.ref));
+      }
+    }
+    if (deletes.length > 0) {
+      await Promise.all(deletes);
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+
+  // Refresh local blob cache for instant playback
+  const blobUrl = URL.createObjectURL(
+    new Blob([buffer], { type: 'application/pdf' }),
+  );
+  pdfBlobUrlCache.set(safeItemId, blobUrl);
+
+  const pdfUrl = `fschunk:${safeItemId}`;
+  const pdfStoragePath = `fschunk:${safeItemId}|application/pdf|${totalChunks}|${safeFileName}`.slice(
+    0,
+    500,
+  );
+  onProgress?.(100);
+  return { pdfUrl, pdfStoragePath, totalChunks };
+}
+
+/**
+ * Reassembles a chunked PDF stored under catalogue/{itemId}/mediaChunks/pdf_000..NNN
+ * into a live Blob URL that PdfMangaViewer renders identically on every device.
+ */
+export async function fetchPdfBlobUrlFromFirestore(
+  itemId: string,
+  storagePath: string,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  const safeItemId = sanitizeFsId(itemId);
+  const cacheKey = `${safeItemId}:${storagePath || 'latest'}`;
+  if (pdfBlobUrlCache.has(cacheKey)) {
+    return pdfBlobUrlCache.get(cacheKey)!;
+  }
+
+  const readChunk = async (
+    idx: number,
+  ): Promise<{ data: string; totalChunks: number; mimeType: string } | null> => {
+    const chunkId = `pdf_${padChunkIndex(idx)}`;
+    try {
+      const snap = await getDoc(
+        doc(db, 'catalogue', safeItemId, 'mediaChunks', chunkId),
+      );
+      if (snap.exists()) {
+        const d = snap.data();
+        if (typeof d?.data === 'string' && d.data.length > 0) {
+          return {
+            data: d.data,
+            totalChunks: Number(d.totalChunks) || 1,
+            mimeType: typeof d.mimeType === 'string' ? d.mimeType : 'application/pdf',
+          };
+        }
+      }
+    } catch {
+      // Fall back to public REST GET
+    }
+
+    const rest = await fetchRestDocFields(
+      `catalogue/${safeItemId}/mediaChunks/${chunkId}`,
+    );
+    if (typeof rest?.data === 'string' && rest.data.length > 0) {
+      return {
+        data: rest.data,
+        totalChunks: Number(rest.totalChunks) || 1,
+        mimeType:
+          typeof rest.mimeType === 'string' ? rest.mimeType : 'application/pdf',
+      };
+    }
+    return null;
+  };
+
+  let totalChunks = 0;
+  if (storagePath && storagePath.startsWith('fschunk:')) {
+    const parts = storagePath.split('|');
+    const parsedCount = Number(parts[2]);
+    if (Number.isFinite(parsedCount) && parsedCount > 0) {
+      totalChunks = parsedCount;
+    }
+  }
+
+  const firstChunk = await readChunk(0);
+  if (!firstChunk) {
+    throw new Error('Could not find the uploaded PDF chunks in cloud storage.');
+  }
+  totalChunks = Math.max(totalChunks, firstChunk.totalChunks || 1);
+  const parts: Uint8Array<ArrayBuffer>[] = new Array(totalChunks);
+  parts[0] = base64ToUint8(firstChunk.data);
+
+  let loadedCount = 1;
+  onProgress?.(Math.min(99, Math.round((loadedCount / totalChunks) * 100)));
+
+  for (let start = 1; start < totalChunks; start += PARALLEL_BATCH_SIZE) {
+    const batch: Promise<void>[] = [];
+    for (
+      let idx = start;
+      idx < Math.min(totalChunks, start + PARALLEL_BATCH_SIZE);
+      idx++
+    ) {
+      batch.push(
+        readChunk(idx).then((chunk) => {
+          if (!chunk) {
+            throw new Error(`Missing PDF segment ${idx + 1} of ${totalChunks}.`);
+          }
+          parts[idx] = base64ToUint8(chunk.data);
+          loadedCount += 1;
+          onProgress?.(Math.min(99, Math.round((loadedCount / totalChunks) * 100)));
+        }),
+      );
+    }
+    await Promise.all(batch);
+  }
+
+  const blob = new Blob(parts, { type: firstChunk.mimeType || 'application/pdf' });
+  const blobUrl = URL.createObjectURL(blob);
+  pdfBlobUrlCache.set(cacheKey, blobUrl);
+  onProgress?.(100);
+  return blobUrl;
+}
+
+/**
+ * Compresses and stores a manga page image inside catalogue/{itemId}/mediaChunks/pg_{pageId}_000.
+ * Returns `fschunkpage:{itemId}|{pageId}`.
+ */
+export async function uploadPageImageToFirestore(
+  itemId: string,
+  pageId: string,
+  dataUrl: string,
+  uid: string,
+): Promise<string> {
+  const safeItemId = sanitizeFsId(itemId);
+  const safePageId = sanitizeFsId(pageId);
+  const { dataUrl: compressed, mimeType } = await compressDataUrlForFirestore(
+    dataUrl,
+    MAX_PUBLIC_MEDIA_CHARS,
+    1400,
+  );
+  const chunkId = `pg_${safePageId}_000`.slice(0, 128);
+
+  await setDoc(doc(db, 'catalogue', safeItemId, 'mediaChunks', chunkId), {
+    itemId: safeItemId,
+    kind: 'page',
+    assetKey: safePageId,
+    chunkIndex: 0,
+    totalChunks: 1,
+    mimeType,
+    data: compressed,
+    updatedBy: uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  const refUrl = `fschunkpage:${safeItemId}|${safePageId}`;
+  pageDataUrlCache.set(refUrl, compressed);
+  return refUrl;
+}
+
+/**
+ * Resolves `fschunkpage:{itemId}|{pageId}` to a displayable data URL.
+ */
+export async function fetchPageDataUrlFromFirestore(refUrl: string): Promise<string> {
+  if (!refUrl || !refUrl.startsWith('fschunkpage:')) return refUrl;
+  if (pageDataUrlCache.has(refUrl)) {
+    return pageDataUrlCache.get(refUrl)!;
+  }
+
+  const raw = refUrl.slice('fschunkpage:'.length);
+  const [rawItemId, rawPageId] = raw.split('|');
+  if (!rawItemId || !rawPageId) return '';
+
+  const safeItemId = sanitizeFsId(rawItemId);
+  const safePageId = sanitizeFsId(rawPageId);
+  const chunkId = `pg_${safePageId}_000`.slice(0, 128);
+
+  try {
+    const snap = await getDoc(
+      doc(db, 'catalogue', safeItemId, 'mediaChunks', chunkId),
+    );
+    if (snap.exists()) {
+      const data = snap.data()?.data;
+      if (typeof data === 'string' && data.startsWith('data:')) {
+        pageDataUrlCache.set(refUrl, data);
+        return data;
+      }
+    }
+  } catch {
+    // Fall back to public REST GET
+  }
+
+  const restFields = await fetchRestDocFields(
+    `catalogue/${safeItemId}/mediaChunks/${chunkId}`,
+  );
+  if (typeof restFields?.data === 'string' && restFields.data.startsWith('data:')) {
+    pageDataUrlCache.set(refUrl, restFields.data);
+    return restFields.data;
+  }
+
+  return '';
+}
+
+/**
+ * Invalidates cached PDF object URL for an item after re-upload.
+ */
+export function invalidatePdfBlobCache(itemId: string): void {
+  const safeItemId = sanitizeFsId(itemId);
+  for (const key of Array.from(pdfBlobUrlCache.keys())) {
+    if (key === safeItemId || key.startsWith(`${safeItemId}:`)) {
+      pdfBlobUrlCache.delete(key);
+    }
+  }
+}
+
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed reading file blob.'));
+    reader.readAsDataURL(blob);
+  });
+}

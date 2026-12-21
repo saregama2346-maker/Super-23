@@ -52,7 +52,20 @@ import {
   upsertLocalRecord,
   deleteLocalRecord,
   saveSiteConfigLocal,
+  getStoredMediaRecord,
+  listAllLocalContent,
+  loadAllLocalOverrides,
 } from '../utils/mediaStorage';
+import {
+  blobToDataUrl,
+  fetchPageDataUrlFromFirestore,
+  fetchPdfBlobUrlFromFirestore,
+  fetchPublicMediaUrl,
+  invalidatePdfBlobCache,
+  uploadPageImageToFirestore,
+  uploadPdfChunksToFirestore,
+  uploadPublicMediaToFirestore,
+} from '../utils/cloudMedia';
 import type {
   Announcement,
   AnnouncementCategory,
@@ -106,6 +119,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     authReady,
     user,
     isCreator,
+    isCloudAdmin,
     isUsingFallbackCatalogue,
     catalogue,
     characters,
@@ -116,10 +130,11 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     siteConfig,
     seedCanonicalCatalogueToFirestore,
     reloadAllData,
+    signInWithGoogle,
     signOutUser,
   } = useUniverse();
 
-  const isPasswordSession = Boolean(user && user.uid === 'creator-daksh-bootstrap');
+  const isPasswordSession = !isCloudAdmin;
 
   const [tab, setTab] = useState<StudioTab>(
     ([
@@ -139,6 +154,8 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [enablingCloud, setEnablingCloud] = useState(false);
+  const [syncingCloud, setSyncingCloud] = useState(false);
 
   // Catalogue Editor State
   const [selectedItemId, setSelectedItemId] = useState<string>(
@@ -287,15 +304,24 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       // 1. Check local/IndexedDB storage first
       const local = await getCatalogueContentLocal(itemId);
       if (local && (local.pages.length > 0 || local.pdfUrl)) {
-        const resolvedPdf = await resolveStoredPdfUrl(
-          local.pdfUrl,
-          local.pdfStoragePath,
+        const rawPages = Array.isArray(local.pages) ? local.pages : [];
+        const resolvedLocalPages = await Promise.all(
+          rawPages.map(async (p) =>
+            p.url?.startsWith('fschunkpage:')
+              ? { ...p, url: (await fetchPageDataUrlFromFirestore(p.url)) || p.url }
+              : p,
+          ),
         );
-        studioPagesRef.current = local.pages;
-        studioPdfUrlRef.current = resolvedPdf;
+        const resolvedPdf = local.pdfUrl?.startsWith('fschunk:')
+          ? await fetchPdfBlobUrlFromFirestore(itemId, local.pdfStoragePath || '')
+          : await resolveStoredPdfUrl(local.pdfUrl, local.pdfStoragePath);
+        studioPagesRef.current = resolvedLocalPages;
+        studioPdfUrlRef.current = local.pdfUrl?.startsWith('fschunk:')
+          ? local.pdfUrl
+          : resolvedPdf;
         studioPdfPathRef.current = local.pdfStoragePath;
         studioNoticeRef.current = local.sampleNotice || '';
-        setStudioPages(local.pages);
+        setStudioPages(resolvedLocalPages);
         setStudioPdfUrl(resolvedPdf);
         setStudioPdfPath(local.pdfStoragePath);
         setStudioNotice(local.sampleNotice || '');
@@ -308,19 +334,30 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         const data = snap.data();
         const rawPages = (data.pages as MangaPageAsset[]) || [];
         const rawPdf = (data.pdfUrl as string) || '';
+        const loadedPdfPath = (data.pdfStoragePath as string) || '';
         const signedMap = await signVaultUrlsIfNeeded([
           ...rawPages.map((p) => p.url),
           ...(rawPdf ? [rawPdf] : []),
         ]);
-        const loadedPages = rawPages.map((p) => ({
-          ...p,
-          url: signedMap[p.url] || p.url,
-        }));
-        const loadedPdfUrl = signedMap[rawPdf] || rawPdf;
-        const loadedPdfPath = (data.pdfStoragePath as string) || '';
+        const loadedPages = await Promise.all(
+          rawPages.map(async (p) => {
+            if (p.url?.startsWith('fschunkpage:')) {
+              return {
+                ...p,
+                url: (await fetchPageDataUrlFromFirestore(p.url)) || p.url,
+              };
+            }
+            return { ...p, url: signedMap[p.url] || p.url };
+          }),
+        );
+        const loadedPdfUrl = rawPdf.startsWith('fschunk:')
+          ? await fetchPdfBlobUrlFromFirestore(itemId, loadedPdfPath)
+          : signedMap[rawPdf] || rawPdf;
         const loadedNotice = (data.sampleNotice as string) || '';
         studioPagesRef.current = loadedPages;
-        studioPdfUrlRef.current = loadedPdfUrl;
+        studioPdfUrlRef.current = rawPdf.startsWith('fschunk:')
+          ? rawPdf
+          : loadedPdfUrl;
         studioPdfPathRef.current = loadedPdfPath;
         studioNoticeRef.current = loadedNotice;
         setStudioPages(loadedPages);
@@ -641,33 +678,50 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     };
 
     try {
-      // 1. Always save locally (supports full-resolution data URL covers)
-      await upsertLocalRecord('catalogue', fullItem);
+      let coverToPersist = fullItem.coverUrl || '';
+      let coverPathToPersist = fullItem.coverStoragePath || '';
 
-      // 2. Sync to Cloud Firestore when using verified Firebase Auth session
-      if (!isPasswordSession) {
-        try {
-          const now = serverTimestamp();
-          const existingSnap = await getDoc(doc(db, 'catalogue', cleanId));
-          const firestorePayload = {
-            ...fullItem,
-            coverUrl: isDataCover ? '' : fullItem.coverUrl.slice(0, 1200),
-            updatedAt: now,
-          };
-          if (existingSnap.exists()) {
-            await updateDoc(doc(db, 'catalogue', cleanId), firestorePayload);
-          } else {
-            await setDoc(doc(db, 'catalogue', cleanId), {
-              ...firestorePayload,
-              createdBy: user.uid,
-              createdAt: now,
-            });
-          }
-          if (fullItem.isPublished && fullItem.status === 'AVAILABLE') {
-            await promoteVaultMediaIfNeeded(cleanId);
-          }
-        } catch (err) {
-          console.warn('Firestore sync skipped (saved locally):', err);
+      // 1. If verified Cloud Admin and cover is a data URL, publish it to Firestore publicMedia
+      if (isCloudAdmin && isDataCover) {
+        coverToPersist = await uploadPublicMediaToFirestore(
+          `cover_${cleanId}`,
+          'cover',
+          fullItem.coverUrl,
+          Boolean(fullItem.isPublished),
+          user.uid,
+        );
+        coverPathToPersist = `publicMedia/cover_${cleanId}`;
+      }
+
+      const itemForStore: CatalogueItem = {
+        ...fullItem,
+        coverUrl: coverToPersist,
+        coverStoragePath: coverPathToPersist.slice(0, 500),
+      };
+
+      // 2. Always save locally
+      await upsertLocalRecord('catalogue', itemForStore);
+
+      // 3. Sync to Cloud Firestore when using verified Cloud Admin session
+      if (isCloudAdmin) {
+        const now = serverTimestamp();
+        const existingSnap = await getDoc(doc(db, 'catalogue', cleanId));
+        const firestorePayload = {
+          ...itemForStore,
+          coverUrl: itemForStore.coverUrl.slice(0, 1200),
+          updatedAt: now,
+        };
+        if (existingSnap.exists()) {
+          await updateDoc(doc(db, 'catalogue', cleanId), firestorePayload);
+        } else {
+          await setDoc(doc(db, 'catalogue', cleanId), {
+            ...firestorePayload,
+            createdBy: user.uid,
+            createdAt: now,
+          });
+        }
+        if (fullItem.isPublished && fullItem.status === 'AVAILABLE') {
+          await promoteVaultMediaIfNeeded(cleanId);
         }
       }
 
@@ -675,7 +729,11 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       setSelectedItemId(cleanId);
       setEditItem(fullItem);
       await reloadAllData();
-      notify(`Saved "${fullItem.title}".`);
+      notify(
+        isCloudAdmin
+          ? `Published "${fullItem.title}" to Cloud — visible to all readers.`
+          : `Saved "${fullItem.title}" locally. Enable Cloud Publishing to share with all readers.`,
+      );
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Save failed.');
     }
@@ -864,7 +922,9 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         status: item.status,
         isPublished: Boolean(item.isPublished),
         isSample: Boolean(item.isSample),
-        coverUrl: (item.coverUrl || '').slice(0, 1200),
+        coverUrl: item.coverUrl?.startsWith('data:')
+          ? ''
+          : (item.coverUrl || '').slice(0, 1200),
         coverStoragePath: (item.coverStoragePath || '').slice(0, 500),
         releaseDate: (item.releaseDate || 'TBA').slice(0, 40),
         scheduledAt: (item.scheduledAt || '').slice(0, 40),
@@ -877,6 +937,17 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     }
   };
 
+  const normalizeCloudPageUrl = (itemId: string, page: MangaPageAsset): string => {
+    if (page.url?.startsWith('fschunkpage:')) return page.url;
+    if (page.storagePath?.startsWith('mediaChunks/pg_')) {
+      const pageId = page.storagePath
+        .slice('mediaChunks/pg_'.length)
+        .replace(/_000$/, '');
+      return `fschunkpage:${itemId}|${pageId}`;
+    }
+    return stripVaultSignature(page.url);
+  };
+
   const persistStudioContentToFirestore = async (
     targetItem: CatalogueItem,
     pagesToSave: MangaPageAsset[],
@@ -884,48 +955,50 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     pdfPathToSave: string,
     noticeToSave: string,
   ) => {
+    const normalizedPages = pagesToSave.map((p, idx) => ({
+      ...p,
+      index: idx,
+      url: normalizeCloudPageUrl(targetItem.id, p),
+    }));
+    const normalizedPdfUrl =
+      pdfPathToSave.startsWith('fschunk:')
+        ? `fschunk:${targetItem.id}`
+        : stripVaultSignature(pdfUrlToSave);
+
     // 1. Always save locally immediately
     await saveCatalogueContentLocal(targetItem.id, {
       itemId: targetItem.id,
-      pages: pagesToSave,
-      pdfUrl: pdfUrlToSave,
+      pages: normalizedPages,
+      pdfUrl: normalizedPdfUrl,
       pdfStoragePath: pdfPathToSave,
       sampleNotice: noticeToSave.slice(0, 400),
       updatedBy: user?.uid || 'creator',
-      updatedAt: serverTimestamp(),
+      updatedAt: Date.now(),
     });
 
-    // 2. Sync to Firestore if permissions allow
-    try {
-      await ensureCatalogueDocExists(targetItem);
+    // 2. Sync to Firestore when Cloud Publishing is active
+    if (!isCloudAdmin) return;
 
-      const now = serverTimestamp();
-      const orderedPages = pagesToSave.map((p, idx) => ({
-        ...p,
-        index: idx,
-        url: stripVaultSignature(p.url),
-      }));
-      const cleanPdfUrl = stripVaultSignature(pdfUrlToSave);
-      await setDoc(doc(db, 'catalogue', targetItem.id, 'content', 'pages'), {
-        itemId: targetItem.id,
-        pages: orderedPages,
-        pdfUrl: cleanPdfUrl,
-        pdfStoragePath: pdfPathToSave,
-        sampleNotice: noticeToSave.slice(0, 400),
-        updatedBy: user?.uid || 'creator',
-        updatedAt: now,
-      });
+    await ensureCatalogueDocExists(targetItem);
 
-      await updateDoc(doc(db, 'catalogue', targetItem.id), {
-        pageCount: orderedPages.length,
-        hasPdf: Boolean(cleanPdfUrl),
-        updatedAt: now,
-      });
+    const now = serverTimestamp();
+    await setDoc(doc(db, 'catalogue', targetItem.id, 'content', 'pages'), {
+      itemId: targetItem.id,
+      pages: normalizedPages,
+      pdfUrl: normalizedPdfUrl.slice(0, 1200),
+      pdfStoragePath: pdfPathToSave.slice(0, 500),
+      sampleNotice: noticeToSave.slice(0, 400),
+      updatedBy: user?.uid || 'creator',
+      updatedAt: now,
+    });
 
-      await reloadAllData();
-    } catch (err) {
-      console.warn('Firestore remote sync skipped (content saved locally):', err);
-    }
+    await updateDoc(doc(db, 'catalogue', targetItem.id), {
+      pageCount: normalizedPages.length,
+      hasPdf: Boolean(normalizedPdfUrl),
+      updatedAt: now,
+    });
+
+    await reloadAllData();
   };
 
   const enqueueStudioPersist = (
@@ -954,10 +1027,11 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     file: File,
     targetType: 'page' | 'cover' | 'pdf',
     taskId: string,
+    displayOverrideUrl?: string,
   ) => {
     if (!uploadTargetItem) return;
     const signedMap = await signVaultUrlsIfNeeded([url]);
-    const displayUrl = signedMap[url] || url;
+    const displayUrl = displayOverrideUrl || signedMap[url] || url;
 
     setUploadTasks((prev) =>
       prev.map((t) =>
@@ -966,10 +1040,13 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     );
 
     if (targetType === 'page') {
+      const extractedPageId = storagePath.startsWith('mediaChunks/pg_')
+        ? storagePath.slice('mediaChunks/pg_'.length).replace(/_000$/, '')
+        : `pg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
       const nextPages: MangaPageAsset[] = [
         ...studioPagesRef.current,
         {
-          id: `pg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          id: extractedPageId,
           index: studioPagesRef.current.length,
           url: displayUrl,
           storagePath,
@@ -986,10 +1063,15 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         studioNoticeRef.current,
       );
       notify(
-        `Uploaded and saved "${file.name}" to ${uploadTargetItem.title}. Ready in the Reader.`,
+        isCloudAdmin
+          ? `Uploaded and published "${file.name}" to Cloud for ${uploadTargetItem.title}. Visible to all readers.`
+          : `Saved "${file.name}" locally for ${uploadTargetItem.title}. Enable Cloud Publishing to share with all readers.`,
       );
     } else if (targetType === 'cover') {
-      const cleanCoverUrl = url.startsWith('data:') ? url : url.split('?')[0];
+      const cleanCoverUrl =
+        url.startsWith('data:') || url.startsWith('fsmedia:')
+          ? url
+          : url.split('?')[0];
       const updatedItem: CatalogueItem = {
         ...uploadTargetItem,
         coverUrl: cleanCoverUrl,
@@ -997,31 +1079,37 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       };
       await upsertLocalRecord('catalogue', updatedItem);
       if (editItem && editItem.id === uploadTargetItem.id) {
-        setEditItem(updatedItem);
+        setEditItem({ ...updatedItem, coverUrl: displayUrl });
       }
-      if (!isPasswordSession && !cleanCoverUrl.startsWith('data:')) {
+      if (isCloudAdmin) {
         try {
           await ensureCatalogueDocExists(uploadTargetItem);
           await updateDoc(doc(db, 'catalogue', uploadTargetItem.id), {
             coverUrl: cleanCoverUrl.slice(0, 1200),
-            coverStoragePath: storagePath,
+            coverStoragePath: storagePath.slice(0, 500),
             updatedAt: serverTimestamp(),
           });
         } catch (err) {
-          console.warn('Cover remote sync skipped (saved locally):', err);
+          console.warn('Cover remote sync error:', err);
+          notifyError(err instanceof Error ? err.message : 'Failed saving cover to Cloud.');
+          return;
         }
       }
       await reloadAllData();
-      notify(`Cover uploaded and saved for ${uploadTargetItem.title}.`);
+      notify(
+        isCloudAdmin
+          ? `Cover published to Cloud for ${uploadTargetItem.title}. Visible to all readers.`
+          : `Cover saved locally for ${uploadTargetItem.title}. Enable Cloud Publishing to share with all readers.`,
+      );
     } else if (targetType === 'pdf') {
-      studioPdfUrlRef.current = displayUrl;
+      studioPdfUrlRef.current = url;
       studioPdfPathRef.current = storagePath;
       setStudioPdfUrl(displayUrl);
       setStudioPdfPath(storagePath);
       await enqueueStudioPersist(
         uploadTargetItem,
         studioPagesRef.current,
-        displayUrl,
+        url,
         storagePath,
         studioNoticeRef.current,
       );
@@ -1031,7 +1119,9 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       });
       await reloadAllData();
       notify(
-        `PDF edition uploaded and saved for ${uploadTargetItem.title}. Ready in the Reader.`,
+        isCloudAdmin
+          ? `PDF edition published to Cloud for ${uploadTargetItem.title}. Visible to all readers on every device!`
+          : `PDF saved locally for ${uploadTargetItem.title}. Enable Cloud Publishing so everyone can read it.`,
       );
     }
   };
@@ -1281,6 +1371,103 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       ];
     });
 
+    if (isCloudAdmin) {
+      void (async () => {
+        try {
+          await ensureCatalogueDocExists(uploadTargetItem);
+          if (targetType === 'pdf') {
+            invalidatePdfBlobCache(uploadTargetItem.id);
+            const res = await uploadPdfChunksToFirestore(
+              uploadTargetItem.id,
+              file,
+              file.name,
+              user.uid,
+              (pct) => {
+                setUploadTasks((prev) =>
+                  prev.map((t) => (t.id === taskId ? { ...t, progress: pct } : t)),
+                );
+              },
+            );
+            const previewBlobUrl = URL.createObjectURL(file);
+            await finishCompletedUpload(
+              res.pdfUrl,
+              res.pdfStoragePath,
+              file,
+              targetType,
+              taskId,
+              previewBlobUrl,
+            );
+          } else if (targetType === 'cover') {
+            const clientSaved = await saveMediaFileClientSide(
+              uploadTargetItem.id,
+              'cover',
+              file,
+              (pct) => {
+                setUploadTasks((prev) =>
+                  prev.map((t) =>
+                    t.id === taskId ? { ...t, progress: Math.round(pct * 0.4) } : t,
+                  ),
+                );
+              },
+            );
+            const refUrl = await uploadPublicMediaToFirestore(
+              `cover_${uploadTargetItem.id}`,
+              'cover',
+              clientSaved.url,
+              Boolean(uploadTargetItem.isPublished),
+              user.uid,
+            );
+            await finishCompletedUpload(
+              refUrl,
+              `publicMedia/cover_${uploadTargetItem.id}`,
+              file,
+              targetType,
+              taskId,
+              clientSaved.url,
+            );
+          } else {
+            const clientSaved = await saveMediaFileClientSide(
+              uploadTargetItem.id,
+              'page',
+              file,
+              (pct) => {
+                setUploadTasks((prev) =>
+                  prev.map((t) =>
+                    t.id === taskId ? { ...t, progress: Math.round(pct * 0.4) } : t,
+                  ),
+                );
+              },
+            );
+            const pageId = `pg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+            const refUrl = await uploadPageImageToFirestore(
+              uploadTargetItem.id,
+              pageId,
+              clientSaved.url,
+              user.uid,
+            );
+            await finishCompletedUpload(
+              refUrl,
+              `mediaChunks/pg_${pageId}_000`,
+              file,
+              targetType,
+              taskId,
+              clientSaved.url,
+            );
+          }
+        } catch (cloudErr) {
+          const msg =
+            cloudErr instanceof Error ? cloudErr.message : 'Cloud upload failed.';
+          setUploadTasks((prev) =>
+            prev.map((t) =>
+              t.id === taskId ? { ...t, status: 'error', error: msg } : t,
+            ),
+          );
+          notifyError(msg);
+        }
+      })();
+      return;
+    }
+
     if (isPasswordSession || serverUploadUnavailableRef.current) {
       void uploadViaClientStorage(file, targetType, taskId);
       return;
@@ -1434,15 +1621,39 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     }
     try {
       const saved = await saveMediaFileClientSide(editItem.id, 'cover', file);
-      const updatedItem: CatalogueItem = {
+      let persistedCoverUrl = saved.url;
+      let persistedStoragePath = saved.storagePath;
+
+      if (isCloudAdmin) {
+        await ensureCatalogueDocExists(editItem);
+        persistedCoverUrl = await uploadPublicMediaToFirestore(
+          `cover_${editItem.id}`,
+          'cover',
+          saved.url,
+          Boolean(editItem.isPublished),
+          user.uid,
+        );
+        persistedStoragePath = `publicMedia/cover_${editItem.id}`;
+        await updateDoc(doc(db, 'catalogue', editItem.id), {
+          coverUrl: persistedCoverUrl,
+          coverStoragePath: persistedStoragePath,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const storedItem: CatalogueItem = {
         ...editItem,
-        coverUrl: saved.url,
-        coverStoragePath: saved.storagePath,
+        coverUrl: persistedCoverUrl,
+        coverStoragePath: persistedStoragePath,
       };
-      setEditItem(updatedItem);
-      await upsertLocalRecord('catalogue', updatedItem);
+      setEditItem({ ...storedItem, coverUrl: saved.url });
+      await upsertLocalRecord('catalogue', storedItem);
       await reloadAllData();
-      notify(`Cover uploaded and saved for "${editItem.title || editItem.id}".`);
+      notify(
+        isCloudAdmin
+          ? `Cover published to Cloud for "${editItem.title || editItem.id}". Visible to all readers.`
+          : `Cover saved locally for "${editItem.title || editItem.id}". Enable Cloud Publishing to share with all readers.`,
+      );
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Cover upload failed.');
     }
@@ -1467,40 +1678,47 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const handleSaveCharacter = async (e: React.FormEvent) => {
     e.preventDefault();
     const id = (charForm.id || `char-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-');
-    const payload: CharacterProfile = {
-      id,
-      name: (charForm.name || '').trim().slice(0, 120),
-      designation: (charForm.designation || '').slice(0, 120),
-      role: (charForm.role || '').slice(0, 120),
-      affiliation: (charForm.affiliation || '').slice(0, 120),
-      summary: (charForm.summary || '').slice(0, 2000),
-      spoilerWarning: Boolean(charForm.spoilerWarning),
-      spoilerDetails: (charForm.spoilerDetails || '').slice(0, 2500),
-      imageUrl: charForm.imageUrl || '',
-      status: (charForm.status || 'AVAILABLE') as ContentStatus,
-      isPublished: charForm.isPublished !== false,
-      isSample: Boolean(charForm.isSample),
-      order: Number(charForm.order) || characters.length + 1,
-      createdBy: charForm.createdBy || user.uid,
-    };
+    let persistedImageUrl = charForm.imageUrl || '';
     try {
+      if (isCloudAdmin && persistedImageUrl.startsWith('data:')) {
+        persistedImageUrl = await uploadPublicMediaToFirestore(
+          `char_${id}`,
+          'character',
+          persistedImageUrl,
+          charForm.isPublished !== false,
+          user.uid,
+        );
+      }
+
+      const payload: CharacterProfile = {
+        id,
+        name: (charForm.name || '').trim().slice(0, 120),
+        designation: (charForm.designation || '').slice(0, 120),
+        role: (charForm.role || '').slice(0, 120),
+        affiliation: (charForm.affiliation || '').slice(0, 120),
+        summary: (charForm.summary || '').slice(0, 2000),
+        spoilerWarning: Boolean(charForm.spoilerWarning),
+        spoilerDetails: (charForm.spoilerDetails || '').slice(0, 2500),
+        imageUrl: persistedImageUrl,
+        status: (charForm.status || 'AVAILABLE') as ContentStatus,
+        isPublished: charForm.isPublished !== false,
+        isSample: Boolean(charForm.isSample),
+        order: Number(charForm.order) || characters.length + 1,
+        createdBy: charForm.createdBy || user.uid,
+      };
       await upsertLocalRecord('characters', payload);
-      if (!isPasswordSession) {
-        try {
-          const now = serverTimestamp();
-          const existingSnap = await getDoc(doc(db, 'characters', id));
-          const fsPayload = {
-            ...payload,
-            imageUrl: payload.imageUrl.startsWith('data:') ? '' : payload.imageUrl.slice(0, 1200),
-            updatedAt: now,
-          };
-          if (existingSnap.exists()) {
-            await updateDoc(doc(db, 'characters', id), fsPayload);
-          } else {
-            await setDoc(doc(db, 'characters', id), { ...fsPayload, createdAt: now });
-          }
-        } catch (err) {
-          console.warn('Firestore character sync skipped (saved locally):', err);
+      if (isCloudAdmin) {
+        const now = serverTimestamp();
+        const existingSnap = await getDoc(doc(db, 'characters', id));
+        const fsPayload = {
+          ...payload,
+          imageUrl: payload.imageUrl.slice(0, 1200),
+          updatedAt: now,
+        };
+        if (existingSnap.exists()) {
+          await updateDoc(doc(db, 'characters', id), fsPayload);
+        } else {
+          await setDoc(doc(db, 'characters', id), { ...fsPayload, createdAt: now });
         }
       }
       setCharForm({
@@ -1519,7 +1737,11 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
         order: characters.length + 1,
       });
       await reloadAllData();
-      notify(`Saved character "${payload.name}".`);
+      notify(
+        isCloudAdmin
+          ? `Published character "${payload.name}" to Cloud — visible to all readers.`
+          : `Saved character "${payload.name}" locally.`,
+      );
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Character save failed.');
     }
@@ -1528,35 +1750,42 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
   const handleSaveArchiveFile = async (e: React.FormEvent) => {
     e.preventDefault();
     const id = (archiveForm.id || `arch-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-');
-    const payload: ArchiveFile = {
-      id,
-      code: (archiveForm.code || 'MNM-000').slice(0, 64),
-      category: (archiveForm.category || 'document') as ArchiveCategory,
-      title: (archiveForm.title || '').trim().slice(0, 160),
-      dateLabel: (archiveForm.dateLabel || 'TBA').slice(0, 64),
-      classification: (archiveForm.classification || 'DECLASSIFIED') as ArchiveClassification,
-      summary: (archiveForm.summary || '').slice(0, 2000),
-      details: (archiveForm.details || '').slice(0, 4000),
-      imageUrl: (archiveForm.imageUrl || '').slice(0, 1200),
-      status: (archiveForm.status || 'AVAILABLE') as ContentStatus,
-      isPublished: archiveForm.isPublished !== false,
-      isSample: Boolean(archiveForm.isSample),
-      order: Number(archiveForm.order) || archiveFiles.length + 1,
-      createdBy: archiveForm.createdBy || user.uid,
-    };
+    let persistedImageUrl = archiveForm.imageUrl || '';
     try {
+      if (isCloudAdmin && persistedImageUrl.startsWith('data:')) {
+        persistedImageUrl = await uploadPublicMediaToFirestore(
+          `arch_${id}`,
+          'archive',
+          persistedImageUrl,
+          archiveForm.isPublished !== false,
+          user.uid,
+        );
+      }
+
+      const payload: ArchiveFile = {
+        id,
+        code: (archiveForm.code || 'MNM-000').slice(0, 64),
+        category: (archiveForm.category || 'document') as ArchiveCategory,
+        title: (archiveForm.title || '').trim().slice(0, 160),
+        dateLabel: (archiveForm.dateLabel || 'TBA').slice(0, 64),
+        classification: (archiveForm.classification || 'DECLASSIFIED') as ArchiveClassification,
+        summary: (archiveForm.summary || '').slice(0, 2000),
+        details: (archiveForm.details || '').slice(0, 4000),
+        imageUrl: persistedImageUrl.slice(0, 1200),
+        status: (archiveForm.status || 'AVAILABLE') as ContentStatus,
+        isPublished: archiveForm.isPublished !== false,
+        isSample: Boolean(archiveForm.isSample),
+        order: Number(archiveForm.order) || archiveFiles.length + 1,
+        createdBy: archiveForm.createdBy || user.uid,
+      };
       await upsertLocalRecord('archiveFiles', payload);
-      if (!isPasswordSession) {
-        try {
-          const now = serverTimestamp();
-          const existingSnap = await getDoc(doc(db, 'archiveFiles', id));
-          if (existingSnap.exists()) {
-            await updateDoc(doc(db, 'archiveFiles', id), { ...payload, updatedAt: now });
-          } else {
-            await setDoc(doc(db, 'archiveFiles', id), { ...payload, createdAt: now, updatedAt: now });
-          }
-        } catch (err) {
-          console.warn('Firestore archive sync skipped (saved locally):', err);
+      if (isCloudAdmin) {
+        const now = serverTimestamp();
+        const existingSnap = await getDoc(doc(db, 'archiveFiles', id));
+        if (existingSnap.exists()) {
+          await updateDoc(doc(db, 'archiveFiles', id), { ...payload, updatedAt: now });
+        } else {
+          await setDoc(doc(db, 'archiveFiles', id), { ...payload, createdAt: now, updatedAt: now });
         }
       }
       setArchiveForm({
@@ -1809,6 +2038,234 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     (c) => catFilter === 'all' || c.category === catFilter,
   );
 
+  const handleEnableCloudPublishing = async () => {
+    setEnablingCloud(true);
+    setErrorBanner(null);
+    try {
+      await signInWithGoogle();
+      notify('Cloud Publishing enabled. Every upload is now visible to all readers on every device.');
+    } catch (err) {
+      notifyError(
+        err instanceof Error
+          ? err.message
+          : 'Could not enable Cloud Publishing. Please try again.',
+      );
+    } finally {
+      setEnablingCloud(false);
+    }
+  };
+
+  const handleSyncLocalToCloud = async () => {
+    if (!isCloudAdmin || !user) return;
+    setSyncingCloud(true);
+    setErrorBanner(null);
+    let syncedCount = 0;
+    try {
+      const overrides = await loadAllLocalOverrides();
+      const now = serverTimestamp();
+
+      // 1. Sync catalogue overrides + covers
+      for (const item of Object.values(overrides.catalogue.upserts)) {
+        const cleanId = item.id.replace(/[^a-zA-Z0-9_-]/g, '-');
+        let nextCoverUrl = item.coverUrl || '';
+        let nextCoverPath = item.coverStoragePath || '';
+        if (nextCoverUrl.startsWith('data:')) {
+          nextCoverUrl = await uploadPublicMediaToFirestore(
+            `cover_${cleanId}`,
+            'cover',
+            nextCoverUrl,
+            Boolean(item.isPublished),
+            user.uid,
+          );
+          nextCoverPath = `publicMedia/cover_${cleanId}`;
+        } else if (nextCoverUrl.startsWith('fsmedia:')) {
+          // Ensure already referenced
+          await fetchPublicMediaUrl(nextCoverUrl);
+        }
+        const fsItem: CatalogueItem = {
+          ...item,
+          id: cleanId,
+          coverUrl: nextCoverUrl.slice(0, 1200),
+          coverStoragePath: nextCoverPath.slice(0, 500),
+        };
+        const snap = await getDoc(doc(db, 'catalogue', cleanId));
+        if (snap.exists()) {
+          await updateDoc(doc(db, 'catalogue', cleanId), { ...fsItem, updatedAt: now });
+        } else {
+          await setDoc(doc(db, 'catalogue', cleanId), {
+            ...fsItem,
+            createdBy: user.uid,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        await upsertLocalRecord('catalogue', fsItem);
+        syncedCount += 1;
+      }
+
+      // 2. Sync characters + portraits
+      for (const ch of Object.values(overrides.characters.upserts)) {
+        let nextImg = ch.imageUrl || '';
+        if (nextImg.startsWith('data:')) {
+          nextImg = await uploadPublicMediaToFirestore(
+            `char_${ch.id}`,
+            'character',
+            nextImg,
+            Boolean(ch.isPublished),
+            user.uid,
+          );
+        }
+        const fsChar = { ...ch, imageUrl: nextImg.slice(0, 1200) };
+        const snap = await getDoc(doc(db, 'characters', ch.id));
+        if (snap.exists()) {
+          await updateDoc(doc(db, 'characters', ch.id), { ...fsChar, updatedAt: now });
+        } else {
+          await setDoc(doc(db, 'characters', ch.id), {
+            ...fsChar,
+            createdBy: user.uid,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        await upsertLocalRecord('characters', fsChar);
+        syncedCount += 1;
+      }
+
+      // 3. Sync archive files + images
+      for (const af of Object.values(overrides.archiveFiles.upserts)) {
+        let nextImg = af.imageUrl || '';
+        if (nextImg.startsWith('data:')) {
+          nextImg = await uploadPublicMediaToFirestore(
+            `arch_${af.id}`,
+            'archive',
+            nextImg,
+            Boolean(af.isPublished),
+            user.uid,
+          );
+        }
+        const fsArch = { ...af, imageUrl: nextImg.slice(0, 1200) };
+        const snap = await getDoc(doc(db, 'archiveFiles', af.id));
+        if (snap.exists()) {
+          await updateDoc(doc(db, 'archiveFiles', af.id), { ...fsArch, updatedAt: now });
+        } else {
+          await setDoc(doc(db, 'archiveFiles', af.id), {
+            ...fsArch,
+            createdBy: user.uid,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        await upsertLocalRecord('archiveFiles', fsArch);
+        syncedCount += 1;
+      }
+
+      // 4. Sync local PDFs & manga pages to catalogue/{itemId}/mediaChunks
+      const localContents = await listAllLocalContent();
+      for (const content of localContents) {
+        const targetItem = catalogue.find((c) => c.id === content.itemId);
+        if (!targetItem) continue;
+        let changed = false;
+        let nextPdfUrl = content.pdfUrl || '';
+        let nextPdfPath = content.pdfStoragePath || '';
+
+        if (nextPdfPath.startsWith('client:') && !nextPdfUrl.startsWith('fschunk:')) {
+          const stored = await getStoredMediaRecord(nextPdfPath);
+          if (stored?.blob) {
+            await ensureCatalogueDocExists(targetItem);
+            notify(`Uploading PDF for "${targetItem.title}" to Cloud...`);
+            const uploaded = await uploadPdfChunksToFirestore(
+              targetItem.id,
+              stored.blob,
+              stored.fileName || `${targetItem.id}.pdf`,
+              user.uid,
+            );
+            nextPdfUrl = uploaded.pdfUrl;
+            nextPdfPath = uploaded.pdfStoragePath;
+            changed = true;
+          }
+        }
+
+        const nextPages: MangaPageAsset[] = [];
+        for (const p of content.pages || []) {
+          if (p.url?.startsWith('data:')) {
+            await ensureCatalogueDocExists(targetItem);
+            const refUrl = await uploadPageImageToFirestore(
+              targetItem.id,
+              p.id,
+              p.url,
+              user.uid,
+            );
+            nextPages.push({
+              ...p,
+              url: refUrl,
+              storagePath: `mediaChunks/pg_${p.id}_000`,
+            });
+            changed = true;
+          } else if (p.storagePath?.startsWith('client:') && !p.url?.startsWith('fschunkpage:')) {
+            const stored = await getStoredMediaRecord(p.storagePath);
+            if (stored?.blob) {
+              const dataUrl = stored.dataUrl || (await blobToDataUrl(stored.blob));
+              await ensureCatalogueDocExists(targetItem);
+              const refUrl = await uploadPageImageToFirestore(
+                targetItem.id,
+                p.id,
+                dataUrl,
+                user.uid,
+              );
+              nextPages.push({
+                ...p,
+                url: refUrl,
+                storagePath: `mediaChunks/pg_${p.id}_000`,
+              });
+              changed = true;
+            } else {
+              nextPages.push(p);
+            }
+          } else {
+            nextPages.push(p);
+          }
+        }
+
+        if (changed) {
+          await ensureCatalogueDocExists(targetItem);
+          const cleanContent = {
+            itemId: targetItem.id,
+            pages: nextPages.map((p, idx) => ({ ...p, index: idx })),
+            pdfUrl: nextPdfUrl,
+            pdfStoragePath: nextPdfPath,
+            sampleNotice: (content.sampleNotice || '').slice(0, 400),
+            updatedBy: user.uid,
+          };
+          await setDoc(doc(db, 'catalogue', targetItem.id, 'content', 'pages'), {
+            ...cleanContent,
+            updatedAt: now,
+          });
+          await updateDoc(doc(db, 'catalogue', targetItem.id), {
+            pageCount: nextPages.length,
+            hasPdf: Boolean(nextPdfUrl),
+            updatedAt: now,
+          });
+          await saveCatalogueContentLocal(targetItem.id, {
+            ...cleanContent,
+            updatedAt: Date.now(),
+          });
+          syncedCount += 1;
+        }
+      }
+
+      await reloadAllData();
+      notify(
+        syncedCount > 0
+          ? `Cloud sync complete! ${syncedCount} record${syncedCount === 1 ? '' : 's'} published for all readers on every device.`
+          : 'Everything is already synced with Cloud.',
+      );
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : 'Cloud sync failed.');
+    } finally {
+      setSyncingCloud(false);
+    }
+  };
+
   return (
     <div className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       {/* Studio Top Header */}
@@ -1821,12 +2278,40 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
             THE MEMORY THIEF — Studio
           </h1>
           <p className="text-xs font-mono text-[#A8A29E] mt-1">
-            Authenticated Creator Session
+            {isCloudAdmin
+              ? 'Cloud Publishing Active — All uploads are visible to every reader'
+              : 'Local Studio Session — Connect Cloud Publishing to share uploads publicly'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {!isPasswordSession && isUsingFallbackCatalogue && (
+          {!isCloudAdmin ? (
+            <button
+              type="button"
+              disabled={enablingCloud}
+              onClick={() => void handleEnableCloudPublishing()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer disabled:opacity-50"
+            >
+              <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+              <span>{enablingCloud ? 'Connecting...' : 'Enable Cloud Publishing'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={syncingCloud}
+              onClick={() => void handleSyncLocalToCloud()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 border border-emerald-500/40 bg-emerald-950/30 hover:bg-emerald-950/50 text-emerald-200 text-xs font-medium uppercase tracking-wider cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>
+                {syncingCloud ? 'Syncing to Cloud...' : 'Sync Local Uploads to Cloud'}
+              </span>
+            </button>
+          )}
+          {isCloudAdmin && isUsingFallbackCatalogue && (
             <button
               type="button"
               disabled={seeding}
@@ -1851,6 +2336,31 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
           </button>
         </div>
       </div>
+
+      {!isCloudAdmin && (
+        <div className="border border-amber-500/40 bg-amber-950/20 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-mono uppercase tracking-wider text-amber-300">
+              Local Mode Active
+            </p>
+            <p className="text-xs text-[#F4F1EA]/85 leading-relaxed">
+              Uploads made in Local Mode only stay on this browser. Click{' '}
+              <strong className="text-[#F4F1EA]">Enable Cloud Publishing</strong> once so
+              your uploaded covers, pages, and PDFs sync to Cloud and show up for every reader
+              on every device.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={enablingCloud}
+            onClick={() => void handleEnableCloudPublishing()}
+            className="shrink-0 inline-flex items-center gap-2 px-4 py-2.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer disabled:opacity-50"
+          >
+            <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+            <span>{enablingCloud ? 'Connecting...' : 'Enable Cloud Publishing'}</span>
+          </button>
+        </div>
+      )}
 
       {statusBanner && (
         <div className="border border-[#F4F1EA]/20 bg-[#161619] px-5 py-3 text-xs text-[#F4F1EA] flex items-center justify-between gap-4">

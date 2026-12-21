@@ -338,6 +338,38 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "label", "createdBy", "createdAt"]
+    },
+    "PublicMediaAsset": {
+      "title": "PublicMediaAsset",
+      "description": "Compressed cover, character portrait, or archive image stored directly in Firestore for cross-device visibility without external storage buckets.",
+      "type": "object",
+      "properties": {
+        "assetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["cover", "character", "archive"], "maxLength": 24 },
+        "mimeType": { "type": "string", "maxLength": 64 },
+        "data": { "type": "string", "maxLength": 750000 },
+        "isPublished": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assetId", "kind", "mimeType", "data", "isPublished", "updatedBy", "updatedAt"]
+    },
+    "MediaChunk": {
+      "title": "MediaChunk",
+      "description": "Base64 chunk of an uploaded PDF or manga page stored under catalogue/{itemId}/mediaChunks for cross-device reading.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["pdf", "page"], "maxLength": 16 },
+        "assetKey": { "type": "string", "maxLength": 128 },
+        "chunkIndex": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 64 },
+        "data": { "type": "string", "maxLength": 750000 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemId", "kind", "assetKey", "chunkIndex", "totalChunks", "mimeType", "data", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -348,6 +380,14 @@
     "/catalogue/{itemId}/content/{docId}": {
       "schema": { "$ref": "#/entities/CatalogueContent" },
       "description": "Manga pages and PDF edition URLs; locked unless parent status is AVAILABLE and published."
+    },
+    "/catalogue/{itemId}/mediaChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MediaChunk" },
+      "description": "Chunked PDF and manga page binaries accessible to readers when parent item is AVAILABLE and published."
+    },
+    "/publicMedia/{assetId}": {
+      "schema": { "$ref": "#/entities/PublicMediaAsset" },
+      "description": "Publicly readable covers, character portraits, and archive images stored in Firestore."
     },
     "/characters/{charId}": {
       "schema": { "$ref": "#/entities/CharacterProfile" },

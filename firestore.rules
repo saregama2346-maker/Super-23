@@ -296,6 +296,42 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidPublicMedia(data) {
+      return data.keys().hasAll([
+        'assetId', 'kind', 'mimeType', 'data', 'isPublished', 'updatedBy', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'assetId', 'kind', 'mimeType', 'data', 'isPublished', 'updatedBy', 'updatedAt'
+      ])
+      && isValidId(data.assetId)
+      && data.kind is string && data.kind in ['cover', 'character', 'archive']
+      && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
+      && data.data is string && data.data.size() >= 16 && data.data.size() <= 750000
+      && data.isPublished is bool
+      && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaChunk(data) {
+      return data.keys().hasAll([
+        'itemId', 'kind', 'assetKey', 'chunkIndex', 'totalChunks',
+        'mimeType', 'data', 'updatedBy', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'itemId', 'kind', 'assetKey', 'chunkIndex', 'totalChunks',
+        'mimeType', 'data', 'updatedBy', 'updatedAt'
+      ])
+      && isValidId(data.itemId)
+      && data.kind is string && data.kind in ['pdf', 'page']
+      && data.assetKey is string && data.assetKey.size() >= 1 && data.assetKey.size() <= 128
+      && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 500
+      && data.totalChunks is number && data.totalChunks >= 1 && data.totalChunks <= 500
+      && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
+      && data.data is string && data.data.size() >= 1 && data.data.size() <= 750000
+      && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
     // ------------------------------------------------------------------
     // Collections
     // ------------------------------------------------------------------
@@ -359,6 +395,65 @@ service cloud.firestore {
 
         allow delete: if isAdmin() && isValidId(itemId) && isValidId(docId);
       }
+
+      match /mediaChunks/{chunkId} {
+        allow get: if isValidId(itemId) && isValidId(chunkId) && (
+          isAdmin() || (
+            get(/databases/$(database)/documents/catalogue/$(itemId)).data.isPublished == true &&
+            get(/databases/$(database)/documents/catalogue/$(itemId)).data.status == 'AVAILABLE'
+          )
+        );
+        allow list: if isAdmin() || (
+          get(/databases/$(database)/documents/catalogue/$(itemId)).data.isPublished == true &&
+          get(/databases/$(database)/documents/catalogue/$(itemId)).data.status == 'AVAILABLE'
+        );
+
+        allow create: if isAdmin()
+          && isValidId(itemId)
+          && isValidId(chunkId)
+          && isValidMediaChunk(incoming())
+          && incoming().itemId == itemId
+          && incoming().updatedBy == request.auth.uid
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/catalogue/$(itemId));
+
+        allow update: if isAdmin()
+          && isValidId(itemId)
+          && isValidId(chunkId)
+          && isValidMediaChunk(incoming())
+          && incoming().itemId == existing().itemId
+          && incoming().updatedBy == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'kind', 'assetKey', 'chunkIndex', 'totalChunks', 'mimeType', 'data', 'updatedBy', 'updatedAt'
+          ]);
+
+        allow delete: if isAdmin() && isValidId(itemId) && isValidId(chunkId);
+      }
+    }
+
+    match /publicMedia/{assetId} {
+      allow get: if isValidId(assetId) && (isAdmin() || existing().isPublished == true);
+      allow list: if isAdmin() || existing().isPublished == true;
+
+      allow create: if isAdmin()
+        && isValidId(assetId)
+        && isValidPublicMedia(incoming())
+        && incoming().assetId == assetId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(assetId)
+        && isValidPublicMedia(incoming())
+        && incoming().assetId == existing().assetId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kind', 'mimeType', 'data', 'isPublished', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(assetId);
     }
 
     match /characters/{charId} {

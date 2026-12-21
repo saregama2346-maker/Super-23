@@ -355,6 +355,75 @@ export async function resolveStoredPdfUrl(
   return pdfUrl;
 }
 
+export async function getStoredMediaRecord(
+  storagePath: string,
+): Promise<{ blob: Blob; mimeType: string; fileName: string; dataUrl?: string } | null> {
+  if (!storagePath) return null;
+  const db = await getDB();
+  if (!db) return null;
+  try {
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_MEDIA, 'readonly');
+      const store = tx.objectStore(STORE_MEDIA);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const val = cursor.value as StoredMediaRecord;
+          if (val.storagePath === storagePath && val.blob) {
+            resolve({
+              blob: val.blob,
+              mimeType: val.mimeType,
+              fileName: val.fileName,
+              dataUrl: val.dataUrl,
+            });
+            return;
+          }
+          cursor.continue();
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function listAllLocalContent(): Promise<CatalogueContent[]> {
+  const results = new Map<string, CatalogueContent>();
+  for (const [itemId, content] of inMemoryContent.entries()) {
+    results.set(itemId, content);
+  }
+  const db = await getDB();
+  if (db) {
+    try {
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(STORE_CONTENT, 'readonly');
+        const store = tx.objectStore(STORE_CONTENT);
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            const val = cursor.value as CatalogueContent;
+            if (val && val.itemId) {
+              results.set(val.itemId, val);
+            }
+            cursor.continue();
+          } else {
+            resolve();
+          }
+        };
+        req.onerror = () => resolve();
+      });
+    } catch {
+      // ignore
+    }
+  }
+  return Array.from(results.values());
+}
+
 // ------------------------------------------------------------------
 // Generic Local Record Store (Catalogue Covers & Edits, Characters,
 // Archive, Newsroom, Polls, Challenges, SiteConfig)

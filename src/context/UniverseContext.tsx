@@ -51,6 +51,12 @@ import {
   loadAllLocalOverrides,
   resolveStoredPdfUrl,
 } from '../utils/mediaStorage';
+import {
+  fetchPageDataUrlFromFirestore,
+  fetchPdfBlobUrlFromFirestore,
+  fetchPublicMediaUrl,
+  isCloudMediaRef,
+} from '../utils/cloudMedia';
 import type {
   Announcement,
   ArchiveFile,
@@ -73,6 +79,7 @@ interface UniverseContextValue {
   authReady: boolean;
   user: User | null;
   isCreator: boolean;
+  isCloudAdmin: boolean;
   loading: boolean;
   loadError: string | null;
   isUsingFallbackCatalogue: boolean;
@@ -243,6 +250,7 @@ const mediaReachabilityCache = new Map<string, boolean>();
 
 async function isMediaUrlReachable(url: string): Promise<boolean> {
   if (!url) return false;
+  if (isCloudMediaRef(url)) return true;
   if (url.startsWith('/src/assets/')) return false;
   if (!url.startsWith('/api/media/')) return true;
 
@@ -302,6 +310,20 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     }, 1500);
 
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      // If a real verified creator Google session is active, prefer it over passcode mode
+      if (
+        nextUser &&
+        nextUser.emailVerified &&
+        nextUser.email?.toLowerCase() === CREATOR_BOOTSTRAP_EMAIL.toLowerCase()
+      ) {
+        localStorage.removeItem('tmt_creator_pass_auth');
+        setUser(nextUser);
+        setIsCreator(true);
+        clearTimeout(fallbackTimer);
+        setAuthReady(true);
+        return;
+      }
+
       // If creator passcode session is active, keep creator clearance
       if (localStorage.getItem('tmt_creator_pass_auth') === 'true') {
         setUser(CREATOR_MOCK_USER);
@@ -509,10 +531,18 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       setIsUsingFallbackCatalogue(false);
     }
 
-    // Replace dead /api/media/ or legacy /src/assets/ cover paths with bundled covers so readers never see 404 covers
+    // Replace dead /api/media/ or legacy /src/assets/ cover paths with bundled covers,
+    // and resolve cross-device fsmedia: references stored in Firestore publicMedia.
     const sanitizedCatalogue = await Promise.all(
       baseCatalogue.map(async (item) => {
         if (!item.coverUrl) return item;
+        if (item.coverUrl.startsWith('fsmedia:')) {
+          const resolved = await fetchPublicMediaUrl(item.coverUrl);
+          return {
+            ...item,
+            coverUrl: resolved || canonicalMap.get(item.id)?.coverUrl || '',
+          };
+        }
         if (item.coverUrl.startsWith('/src/assets/') || item.coverUrl.startsWith('/api/media/')) {
           const alive = await isMediaUrlReachable(item.coverUrl);
           if (!alive) {
@@ -530,7 +560,20 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       sanitizedCatalogue,
       localOverrides.catalogue,
     );
-    setCatalogue(sortCatalogueItems(mergedCatalogue));
+    const resolvedMergedCatalogue = await Promise.all(
+      mergedCatalogue.map(async (item) =>
+        item.coverUrl?.startsWith('fsmedia:')
+          ? {
+              ...item,
+              coverUrl:
+                (await fetchPublicMediaUrl(item.coverUrl)) ||
+                canonicalMap.get(item.id)?.coverUrl ||
+                '',
+            }
+          : item,
+      ),
+    );
+    setCatalogue(sortCatalogueItems(resolvedMergedCatalogue));
 
     const charDocs =
       charRes.status === 'fulfilled' && Array.isArray(charRes.value)
@@ -565,7 +608,20 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       Array.from(charMap.values()),
       localOverrides.characters,
     );
-    setCharacters([...mergedChars].sort((a, b) => a.order - b.order));
+    const resolvedChars = await Promise.all(
+      mergedChars.map(async (ch) =>
+        ch.imageUrl?.startsWith('fsmedia:')
+          ? {
+              ...ch,
+              imageUrl:
+                (await fetchPublicMediaUrl(ch.imageUrl)) ||
+                officialCharMap.get(ch.id)?.imageUrl ||
+                '',
+            }
+          : ch,
+      ),
+    );
+    setCharacters([...resolvedChars].sort((a, b) => a.order - b.order));
 
     const archDocs =
       archRes.status === 'fulfilled' && Array.isArray(archRes.value)
@@ -581,7 +637,17 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       baseArchive,
       localOverrides.archiveFiles,
     );
-    setArchiveFiles([...mergedArchive].sort((a, b) => a.order - b.order));
+    const resolvedArchive = await Promise.all(
+      mergedArchive.map(async (af) =>
+        af.imageUrl?.startsWith('fsmedia:')
+          ? {
+              ...af,
+              imageUrl: (await fetchPublicMediaUrl(af.imageUrl)) || '',
+            }
+          : af,
+      ),
+    );
+    setArchiveFiles([...resolvedArchive].sort((a, b) => a.order - b.order));
 
     const newsDocs =
       newsRes.status === 'fulfilled' && Array.isArray(newsRes.value)
@@ -635,7 +701,35 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [authReady, reloadAllData]);
 
   const signInWithGoogle = useCallback(async () => {
-    await signInWithPopup(auth, googleProvider);
+    const cred = await signInWithPopup(auth, googleProvider);
+    const signedUser = cred.user;
+    const isBootstrap =
+      signedUser.emailVerified &&
+      signedUser.email?.toLowerCase() === CREATOR_BOOTSTRAP_EMAIL.toLowerCase();
+    let isAuthorizedAdmin = isBootstrap;
+    if (!isAuthorizedAdmin && signedUser.emailVerified) {
+      try {
+        const snap = await withTimeout(
+          getDoc(doc(db, 'admins', signedUser.uid)),
+          3000,
+        );
+        isAuthorizedAdmin = snap.exists();
+      } catch {
+        isAuthorizedAdmin = false;
+      }
+    }
+    if (isAuthorizedAdmin) {
+      localStorage.removeItem('tmt_creator_pass_auth');
+      setUser(signedUser);
+      setIsCreator(true);
+      setAuthReady(true);
+    } else if (localStorage.getItem('tmt_creator_pass_auth') === 'true') {
+      // Keep local Creator Studio access active, but report clearly that this account lacks cloud publishing rights
+      throw new Error('This account does not have cloud publishing permission. Sign in with the owner account.');
+    } else {
+      setUser(signedUser);
+      setIsCreator(false);
+    }
   }, []);
 
   const signInWithPassword = useCallback(
@@ -689,22 +783,55 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       }
 
+      const resolveContentMedia = async (
+        content: CatalogueContent,
+      ): Promise<CatalogueContent> => {
+        const rawPages = Array.isArray(content.pages) ? content.pages : [];
+        const resolvedPages = await Promise.all(
+          rawPages.map(async (p) => {
+            if (p.url?.startsWith('fschunkpage:')) {
+              const resolvedUrl = await fetchPageDataUrlFromFirestore(p.url);
+              return { ...p, url: resolvedUrl || p.url };
+            }
+            return p;
+          }),
+        );
+        let resolvedPdfUrl = content.pdfUrl || '';
+        if (resolvedPdfUrl.startsWith('fschunk:')) {
+          resolvedPdfUrl = await fetchPdfBlobUrlFromFirestore(
+            item.id,
+            content.pdfStoragePath || '',
+          );
+        } else if (resolvedPdfUrl && resolvedPdfUrl.startsWith('/api/media/')) {
+          const pdfAlive = await isMediaUrlReachable(resolvedPdfUrl);
+          if (!pdfAlive) {
+            resolvedPdfUrl = '';
+          }
+        } else if (resolvedPdfUrl.startsWith('blob:') || content.pdfStoragePath?.startsWith('client:')) {
+          resolvedPdfUrl = await resolveStoredPdfUrl(
+            resolvedPdfUrl,
+            content.pdfStoragePath || '',
+          );
+        }
+        return {
+          ...content,
+          pages: resolvedPages.filter((p) => Boolean(p.url) && !p.url.startsWith('fschunkpage:')),
+          pdfUrl: resolvedPdfUrl,
+        };
+      };
+
       const contentPath = `catalogue/${item.id}/content/pages`;
       try {
         // 1. Check local / IndexedDB storage for uploaded chapters/pages
         const local = await getCatalogueContentLocal(item.id);
         if (local && (local.pages.length > 0 || local.pdfUrl)) {
-          const resolvedPdf = await resolveStoredPdfUrl(
-            local.pdfUrl,
-            local.pdfStoragePath,
-          );
-          return {
-            locked: false,
-            content: {
-              ...local,
-              pdfUrl: resolvedPdf,
-            },
-          };
+          const resolvedLocal = await resolveContentMedia(local);
+          if (resolvedLocal.pages.length > 0 || resolvedLocal.pdfUrl) {
+            return {
+              locked: false,
+              content: resolvedLocal,
+            };
+          }
         }
 
         const snap = await withTimeout(
@@ -713,22 +840,15 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         if (snap.exists()) {
           const remote = snap.data() as CatalogueContent;
-          const validPages = Array.isArray(remote.pages) ? remote.pages : [];
-          let validPdfUrl = remote.pdfUrl || '';
-          if (validPdfUrl && validPdfUrl.startsWith('/api/media/')) {
-            const pdfAlive = await isMediaUrlReachable(validPdfUrl);
-            if (!pdfAlive) {
-              validPdfUrl = '';
-            }
-          }
-          if (validPages.length === 0 && !validPdfUrl) {
+          const resolvedRemote = await resolveContentMedia(remote);
+          if (resolvedRemote.pages.length === 0 && !resolvedRemote.pdfUrl) {
             if (item.id === 'vol-01') {
               return {
                 locked: false,
                 content: {
                   ...SAMPLE_VOL1_CONTENT,
                   sampleNotice: remote.pdfUrl
-                    ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio to enable full PDF reading.'
+                    ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio with Cloud Publishing enabled.'
                     : SAMPLE_VOL1_CONTENT.sampleNotice,
                 },
               };
@@ -736,22 +856,16 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
             return {
               locked: false,
               content: {
-                ...remote,
-                pages: [],
-                pdfUrl: '',
+                ...resolvedRemote,
                 sampleNotice: remote.pdfUrl
-                  ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio.'
+                  ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio with Cloud Publishing enabled.'
                   : remote.sampleNotice || 'No pages have been uploaded to this edition yet.',
               },
             };
           }
           return {
             locked: false,
-            content: {
-              ...remote,
-              pages: validPages,
-              pdfUrl: validPdfUrl,
-            },
+            content: resolvedRemote,
           };
         }
         if (item.id === 'vol-01') {
@@ -779,17 +893,13 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         try {
           const local = await getCatalogueContentLocal(item.id);
           if (local && (local.pages.length > 0 || local.pdfUrl)) {
-            const resolvedPdf = await resolveStoredPdfUrl(
-              local.pdfUrl,
-              local.pdfStoragePath,
-            );
-            return {
-              locked: false,
-              content: {
-                ...local,
-                pdfUrl: resolvedPdf,
-              },
-            };
+            const resolvedLocal = await resolveContentMedia(local);
+            if (resolvedLocal.pages.length > 0 || resolvedLocal.pdfUrl) {
+              return {
+                locked: false,
+                content: resolvedLocal,
+              };
+            }
           }
         } catch {
           // ignore
@@ -809,18 +919,11 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
             contentPath,
           );
           if (restContent) {
-            const validPages = Array.isArray(restContent.pages) ? restContent.pages : [];
-            let validPdfUrl = restContent.pdfUrl || '';
-            if (validPdfUrl && validPdfUrl.startsWith('/api/media/')) {
-              const pdfAlive = await isMediaUrlReachable(validPdfUrl);
-              if (!pdfAlive) {
-                validPdfUrl = '';
-              }
-            }
-            if (validPages.length > 0 || validPdfUrl) {
+            const resolvedRest = await resolveContentMedia(restContent);
+            if (resolvedRest.pages.length > 0 || resolvedRest.pdfUrl) {
               return {
                 locked: false,
-                content: { ...restContent, pages: validPages, pdfUrl: validPdfUrl },
+                content: resolvedRest,
               };
             }
             if (item.id === 'vol-01') {
@@ -829,7 +932,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
                 content: {
                   ...SAMPLE_VOL1_CONTENT,
                   sampleNotice: restContent.pdfUrl
-                    ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio to enable full PDF reading.'
+                    ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio with Cloud Publishing enabled.'
                     : SAMPLE_VOL1_CONTENT.sampleNotice,
                 },
               };
@@ -953,11 +1056,16 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, [isCreator, reloadAllData, user]);
 
+  const isCloudAdmin = Boolean(
+    user && isCreator && user.uid !== 'creator-daksh-bootstrap',
+  );
+
   const value = useMemo<UniverseContextValue>(
     () => ({
       authReady,
       user,
       isCreator,
+      isCloudAdmin,
       loading,
       loadError,
       isUsingFallbackCatalogue,
@@ -981,6 +1089,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       authReady,
       user,
       isCreator,
+      isCloudAdmin,
       loading,
       loadError,
       isUsingFallbackCatalogue,
