@@ -8,6 +8,15 @@ interface BookOpenTransitionProps {
   onComplete: () => void;
 }
 
+const AURA_SHARDS = [
+  { left: '16%', delay: '0s', height: '48px', color: '#FF2E63' },
+  { left: '28%', delay: '0.35s', height: '64px', color: '#22D3EE' },
+  { left: '39%', delay: '0.18s', height: '42px', color: '#A855F7' },
+  { left: '61%', delay: '0.45s', height: '58px', color: '#F59E0B' },
+  { left: '72%', delay: '0.12s', height: '52px', color: '#22D3EE' },
+  { left: '84%', delay: '0.52s', height: '44px', color: '#FF2E63' },
+];
+
 export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
   title,
   code,
@@ -25,8 +34,8 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
       return;
     }
 
-    const exitTimer = window.setTimeout(() => setExiting(true), 2100);
-    const doneTimer = window.setTimeout(() => onComplete(), 2650);
+    const exitTimer = window.setTimeout(() => setExiting(true), 2150);
+    const doneTimer = window.setTimeout(() => onComplete(), 2700);
 
     return () => {
       window.clearTimeout(exitTimer);
@@ -38,21 +47,38 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
     <div
       role="status"
       aria-live="polite"
-      className={`fixed inset-0 z-[90] flex flex-col items-center justify-center bg-[#09090C]/95 backdrop-blur-xl overflow-hidden select-none transition-opacity duration-500 ${
+      className={`fixed inset-0 z-[90] flex flex-col items-center justify-center bg-[#07070A]/96 overflow-hidden select-none transition-opacity duration-500 ${
         exiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      {/* Ambient prismatic glow behind the book */}
+      {/* Deep Radial Aura Core Behind the Unsealing Tome */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute w-[520px] h-[520px] rounded-full blur-[110px] opacity-40"
+        className="pointer-events-none absolute w-[640px] h-[640px] rounded-full opacity-45"
         style={{
           background:
-            'radial-gradient(circle, rgba(225,29,72,0.5) 0%, rgba(147,51,234,0.35) 45%, rgba(6,182,212,0.28) 75%, transparent 100%)',
+            'radial-gradient(circle, rgba(255,46,99,0.42) 0%, rgba(168,85,247,0.28) 38%, rgba(34,211,238,0.18) 65%, transparent 100%)',
         }}
       />
 
-      {/* Light burst along the spine when the seal breaks */}
+      {/* Rising Luminous Aura Flare Shards */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+        {AURA_SHARDS.map((shard, idx) => (
+          <div
+            key={idx}
+            className="tmt-aura-shard-rise absolute bottom-1/4 w-[2px] rounded-full"
+            style={{
+              left: shard.left,
+              height: shard.height,
+              animationDelay: shard.delay,
+              background: `linear-gradient(180deg, ${shard.color} 0%, transparent 100%)`,
+              boxShadow: `0 0 12px ${shard.color}`,
+            }}
+          />
+        ))}
+      </div>
+
+      {/* Light Burst Along the Spine When the Seal Breaks */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-y-0 w-[3px] left-1/2 -translate-x-1/2 tmt-book-seal-beam"
@@ -62,21 +88,35 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
         }}
       />
 
-      {/* 3D Perspective Stage */}
+      {/* 3D Perspective Stage with Gyroscopic Aura Rings */}
       <div className="tmt-book-stage relative z-10 flex items-center justify-center">
+        {/* Counter-Rotating 3D Gyroscope Halos */}
         <div
-          className={`tmt-book-wrapper relative w-[180px] h-[256px] sm:w-[230px] sm:h-[326px] ${
+          aria-hidden="true"
+          className="tmt-book-aura-ring-1 pointer-events-none absolute left-1/2 top-1/2 w-[340px] h-[340px] sm:w-[440px] sm:h-[440px] rounded-full border border-[#FF2E63]/55 shadow-[0_0_24px_rgba(255,46,99,0.35)]"
+        />
+        <div
+          aria-hidden="true"
+          className="tmt-book-aura-ring-2 pointer-events-none absolute left-1/2 top-1/2 w-[400px] h-[400px] sm:w-[510px] sm:h-[510px] rounded-full border border-[#22D3EE]/50 shadow-[0_0_24px_rgba(34,211,238,0.3)]"
+        />
+        <div
+          aria-hidden="true"
+          className="tmt-book-aura-ring-3 pointer-events-none absolute left-1/2 top-1/2 w-[460px] h-[460px] sm:w-[580px] sm:h-[580px] rounded-full border border-dashed border-[#A855F7]/45"
+        />
+
+        <div
+          className={`tmt-book-wrapper relative w-[184px] h-[260px] sm:w-[234px] sm:h-[330px] ${
             exiting ? 'tmt-book-stage-zoom' : 'tmt-book-float-in'
           }`}
         >
           {/* Back Hardcover + Inner Right Reveal Page */}
-          <div className="absolute inset-0 rounded-r-md bg-gradient-to-br from-[#17171E] via-[#111116] to-[#0B0B0F] border border-[#F4F1EA]/20 shadow-[0_25px_70px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col items-center justify-center p-5 text-center">
+          <div className="absolute inset-0 rounded-r-md bg-gradient-to-br from-[#17171E] via-[#111116] to-[#0B0B0F] border border-[#F4F1EA]/25 shadow-[0_28px_80px_rgba(0,0,0,0.9),0_0_45px_rgba(255,46,99,0.22)] overflow-hidden flex flex-col items-center justify-center p-5 text-center">
             <div
               aria-hidden="true"
-              className="absolute inset-0 opacity-25 pointer-events-none"
+              className="absolute inset-0 opacity-30 pointer-events-none"
               style={{
                 background:
-                  'radial-gradient(circle at 20% 50%, rgba(255,46,99,0.55) 0%, transparent 65%), radial-gradient(circle at 80% 30%, rgba(34,211,238,0.4) 0%, transparent 60%)',
+                  'radial-gradient(circle at 20% 50%, rgba(255,46,99,0.6) 0%, transparent 65%), radial-gradient(circle at 80% 30%, rgba(34,211,238,0.45) 0%, transparent 60%)',
               }}
             />
             <div className="relative z-10 flex flex-col items-center gap-3">
@@ -92,7 +132,7 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
             {/* Subtle page edge lines on the right */}
             <div
               aria-hidden="true"
-              className="absolute right-0 inset-y-1 w-2 bg-[repeating-linear-gradient(90deg,rgba(244,241,234,0.12)_0px,rgba(244,241,234,0.12)_1px,transparent_1px,transparent_2px)]"
+              className="absolute right-0 inset-y-1 w-2 bg-[repeating-linear-gradient(90deg,rgba(244,241,234,0.14)_0px,rgba(244,241,234,0.14)_1px,transparent_1px,transparent_2px)]"
             />
           </div>
 
@@ -100,7 +140,7 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
           <div className="tmt-book-page tmt-book-page-3 absolute inset-y-[3px] left-[2px] right-[4px] rounded-r-sm bg-[#1A1A22] border border-[#F4F1EA]/15 shadow-inner" />
           <div className="tmt-book-page tmt-book-page-2 absolute inset-y-[3px] left-[2px] right-[4px] rounded-r-sm bg-[#21212B] border border-[#F4F1EA]/20 shadow-inner" />
           <div className="tmt-book-page tmt-book-page-1 absolute inset-y-[3px] left-[2px] right-[4px] rounded-r-sm bg-[#F4F1EA]/95 border border-[#0E0E10]/20 overflow-hidden">
-            <div className="p-4 h-full flex flex-col justify-between opacity-75">
+            <div className="p-4 h-full flex flex-col justify-between opacity-80">
               <div className="space-y-1.5">
                 <div className="h-1 w-12 bg-[#B91C1C]" />
                 <div className="h-1 w-full bg-[#0E0E10]/20" />
@@ -116,9 +156,9 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
           </div>
 
           {/* Front 3D Hardcover (swings open around left spine) */}
-          <div className="tmt-book-cover absolute inset-0 rounded-r-md shadow-[0_20px_60px_rgba(0,0,0,0.85)]">
+          <div className="tmt-book-cover absolute inset-0 rounded-r-md shadow-[0_24px_65px_rgba(0,0,0,0.9)]">
             {/* Outer Front Cover Face */}
-            <div className="tmt-book-face-front absolute inset-0 rounded-r-md overflow-hidden border border-[#F4F1EA]/25 bg-[#121217]">
+            <div className="tmt-book-face-front absolute inset-0 rounded-r-md overflow-hidden border border-[#F4F1EA]/30 bg-[#121217]">
               {coverUrl ? (
                 <img
                   src={coverUrl}
@@ -141,7 +181,6 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
                   </span>
                 </div>
               )}
-              {/* Dark vignette & spine crease */}
               <div
                 aria-hidden="true"
                 className="absolute inset-0 bg-gradient-to-r from-black/55 via-transparent to-black/20"
@@ -152,11 +191,11 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
               />
               <div
                 aria-hidden="true"
-                className="absolute inset-0 border-l-2 border-[#F59E0B]/40"
+                className="absolute inset-0 border-l-2 border-[#F59E0B]/50"
               />
             </div>
 
-            {/* Inner Front Cover Face (shown once flipped open) */}
+            {/* Inner Front Cover Face */}
             <div className="tmt-book-face-back absolute inset-0 rounded-l-md border border-[#F4F1EA]/15 bg-gradient-to-br from-[#14141B] to-[#0A0A0D] flex flex-col items-center justify-center p-4 text-center">
               <p className="font-mono text-[9px] tracking-[0.25em] uppercase text-[#A8A29E]">
                 Official Archive Edition
@@ -171,13 +210,13 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
           {/* Glowing Spine Ridge */}
           <div
             aria-hidden="true"
-            className="absolute left-0 inset-y-0 w-[6px] -translate-x-[3px] rounded-sm bg-gradient-to-b from-[#FF2E63] via-[#A855F7] to-[#06B6D4] opacity-75 shadow-[0_0_16px_rgba(255,46,99,0.65)]"
+            className="absolute left-0 inset-y-0 w-[6px] -translate-x-[3px] rounded-sm bg-gradient-to-b from-[#FF2E63] via-[#A855F7] to-[#22D3EE] opacity-85 shadow-[0_0_20px_rgba(255,46,99,0.75)]"
           />
         </div>
       </div>
 
       {/* Shimmering Title Beneath the Opening Book */}
-      <div className="relative z-10 mt-10 text-center space-y-2 px-4">
+      <div className="relative z-10 mt-12 text-center space-y-2 px-4">
         <p className="font-mono text-[11px] tracking-[0.28em] uppercase text-[#22D3EE]">
           {code} · Unsealing Memory
         </p>
@@ -195,7 +234,7 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
         <button
           type="button"
           onClick={onComplete}
-          className="mt-4 inline-flex items-center px-4 py-1.5 text-[11px] font-mono uppercase tracking-widest text-[#F4F1EA]/85 hover:text-[#F4F1EA] bg-white/5 hover:bg-white/10 border border-white/15 hover:border-[#FF2E63]/60 rounded-full transition-all cursor-pointer"
+          className="mt-4 inline-flex items-center px-5 py-2 text-[11px] font-mono uppercase tracking-widest text-[#F4F1EA] bg-[#0B0B10]/90 hover:bg-[#B91C1C] border border-[#F4F1EA]/20 hover:border-[#FF2E63] transition-all cursor-pointer"
         >
           Open Now
         </button>

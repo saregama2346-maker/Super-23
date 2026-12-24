@@ -234,6 +234,16 @@ export const Layout: React.FC<LayoutProps> = ({
                 >
                   {isCreator ? 'Creator Studio' : 'Creator Login'}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                    window.dispatchEvent(new CustomEvent('tmt-replay-intro'));
+                  }}
+                  className="text-left text-[#22D3EE]/90 hover:text-[#22D3EE] transition-colors cursor-pointer"
+                >
+                  Replay 3D Entrance
+                </button>
               </div>
             </div>
           </div>

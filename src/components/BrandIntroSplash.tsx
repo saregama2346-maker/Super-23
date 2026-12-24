@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Sparkles, ArrowRight } from 'lucide-react';
 import { ColorfulLogo } from './ColorfulLogo';
+import { AuraChronicleScene } from './AuraChronicleScene';
 
-const INTRO_SESSION_KEY = 'tmt_intro_seen_v2';
+const INTRO_SESSION_KEY = 'tmt_intro_seen_v3';
 
 interface BrandIntroSplashProps {
   currentPath: string;
 }
 
-const INTRO_DURATION_MS = 32200; // 30s longer than original 2.2s intro
+const INTRO_DURATION_MS = 14000;
 const EXIT_TRANSITION_MS = 900;
 
 export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
@@ -31,125 +33,176 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
     return 'enter';
   });
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [isSurging, setIsSurging] = useState(false);
+  const manualExitTimerRef = useRef<number | null>(null);
 
-  const finishIntro = () => {
+  const finishIntro = useCallback(() => {
     try {
       sessionStorage.setItem(INTRO_SESSION_KEY, '1');
     } catch {
       // Ignore storage write failure
     }
+    setIsSurging(false);
     setPhase('done');
-  };
+  }, []);
+
+  const triggerExit = useCallback(() => {
+    setPhase((prev) => {
+      if (prev !== 'enter') return prev;
+      return 'exit';
+    });
+    if (manualExitTimerRef.current) {
+      window.clearTimeout(manualExitTimerRef.current);
+    }
+    manualExitTimerRef.current = window.setTimeout(() => {
+      finishIntro();
+    }, EXIT_TRANSITION_MS);
+  }, [finishIntro]);
+
+  useEffect(() => {
+    const onReplay = () => {
+      if (manualExitTimerRef.current) {
+        window.clearTimeout(manualExitTimerRef.current);
+        manualExitTimerRef.current = null;
+      }
+      setElapsedMs(0);
+      setIsSurging(false);
+      setPhase('enter');
+    };
+    window.addEventListener('tmt-replay-intro', onReplay);
+    return () => {
+      window.removeEventListener('tmt-replay-intro', onReplay);
+      if (manualExitTimerRef.current) {
+        window.clearTimeout(manualExitTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isCreatorRoute) {
       setPhase('done');
       return;
     }
-    if (phase === 'done') return;
+    if (phase !== 'enter') return;
 
     const startTime = Date.now();
     const tickTimer = window.setInterval(() => {
       setElapsedMs(Math.min(INTRO_DURATION_MS, Date.now() - startTime));
-    }, 100);
+    }, 80);
 
     const exitTimer = window.setTimeout(() => {
-      setPhase('exit');
+      triggerExit();
     }, INTRO_DURATION_MS);
-
-    const doneTimer = window.setTimeout(() => {
-      finishIntro();
-    }, INTRO_DURATION_MS + EXIT_TRANSITION_MS);
 
     return () => {
       window.clearInterval(tickTimer);
       window.clearTimeout(exitTimer);
-      window.clearTimeout(doneTimer);
     };
-  }, [isCreatorRoute, phase]);
+  }, [isCreatorRoute, phase, triggerExit]);
 
   if (phase === 'done') return null;
 
   const isExiting = phase === 'exit';
+  const progressPct = Math.min(
+    100,
+    Math.round((elapsedMs / INTRO_DURATION_MS) * 100),
+  );
+  const secondsLeft = Math.max(
+    0,
+    Math.ceil((INTRO_DURATION_MS - elapsedMs) / 1000),
+  );
 
   return (
     <div
-      role="presentation"
-      aria-hidden="true"
-      className={`fixed inset-0 z-[100] overflow-hidden select-none ${
+      role="dialog"
+      aria-modal="true"
+      aria-label="The Memory Thief 3D Entrance"
+      className={`fixed inset-0 z-[100] overflow-hidden select-none bg-[#07070A] ${
         isExiting ? 'pointer-events-none' : ''
       }`}
     >
-      {/* Top Split Shutter Panel */}
+      {/* Interactive 3D WebGL Sovereign Tome & Gyroscopic Aura Scene */}
       <div
-        className={`absolute inset-x-0 top-0 h-1/2 bg-[#0A0A0C] border-b border-[#E11D48]/40 transition-transform duration-900 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform ${
-          isExiting ? '-translate-y-full' : 'translate-y-0'
+        className={`absolute inset-0 transition-opacity duration-900 ${
+          isExiting ? 'opacity-0' : 'opacity-100'
         }`}
       >
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_bottom,rgba(225,29,72,0.18)_0%,transparent_70%)]" />
+        <AuraChronicleScene
+          exiting={isExiting}
+          surging={isSurging}
+          variant="intro"
+        />
       </div>
 
-      {/* Bottom Split Shutter Panel */}
+      {/* Subtle cinematic vignette framing without blurring WebGL */}
       <div
-        className={`absolute inset-x-0 bottom-0 h-1/2 bg-[#0A0A0C] border-t border-[#06B6D4]/40 transition-transform duration-900 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform ${
-          isExiting ? 'translate-y-full' : 'translate-y-0'
-        }`}
-      >
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(6,182,212,0.18)_0%,transparent_70%)]" />
-      </div>
-
-      {/* Luminous Seam Light Beam during transition */}
-      <div
-        className={`absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] bg-gradient-to-r from-transparent via-[#FF2E63] to-transparent shadow-[0_0_20px_#FF2E63] transition-all duration-700 pointer-events-none ${
-          isExiting ? 'opacity-0 scale-x-150' : 'opacity-100 scale-x-100'
-        }`}
-      />
-
-      {/* Ambient Chromatic Vignette */}
-      <div
+        aria-hidden="true"
         className={`absolute inset-0 pointer-events-none transition-opacity duration-700 ${
           isExiting ? 'opacity-0' : 'opacity-100'
         }`}
         style={{
           background:
-            'radial-gradient(circle at center, rgba(147,51,234,0.15) 0%, rgba(225,29,72,0.12) 40%, rgba(10,10,12,0.85) 80%, rgba(10,10,12,1) 100%)',
+            'radial-gradient(circle at 50% 42%, transparent 24%, rgba(7,7,10,0.48) 68%, rgba(7,7,10,0.92) 100%)',
         }}
       />
 
-      {/* Center Colorful Logo & Typographic Lockup */}
+      {/* Split Exit Shutter Curtains (only sweep closed/parted during exit) */}
       <div
-        className={`relative z-10 h-full w-full flex flex-col items-center justify-center px-6 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          isExiting ? 'opacity-0 scale-110 blur-sm' : 'opacity-100 scale-100 blur-0'
+        aria-hidden="true"
+        className={`absolute inset-x-0 top-0 h-1/2 pointer-events-none border-b border-[#FF2E63]/35 transition-transform duration-900 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform ${
+          isExiting ? '-translate-y-full bg-[#07070A]/90' : 'translate-y-0 bg-transparent'
+        }`}
+      />
+      <div
+        aria-hidden="true"
+        className={`absolute inset-x-0 bottom-0 h-1/2 pointer-events-none border-t border-[#22D3EE]/35 transition-transform duration-900 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform ${
+          isExiting ? 'translate-y-full bg-[#07070A]/90' : 'translate-y-0 bg-transparent'
+        }`}
+      />
+
+      {/* Semantic Foreground HUD — leaves center-stage 3D Tome unobstructed */}
+      <div
+        className={`relative z-10 h-full w-full flex flex-col justify-between px-5 py-6 sm:px-10 sm:py-8 pointer-events-none transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          isExiting ? 'opacity-0 scale-105' : 'opacity-100 scale-100'
         }`}
       >
-        {/* Colorful Animated Logo Card */}
-        <div className="relative p-6 sm:p-8 rounded-2xl border border-white/10 bg-[#121217]/90 backdrop-blur-xl shadow-[0_0_50px_rgba(225,29,72,0.25)] tmt-intro-logo">
-          {/* Architectural neon corner brackets */}
-          <span className="absolute -top-1 -left-1 w-4 h-4 border-t-2 border-l-2 border-[#FF2E63]" />
-          <span className="absolute -top-1 -right-1 w-4 h-4 border-t-2 border-r-2 border-[#06B6D4]" />
-          <span className="absolute -bottom-1 -left-1 w-4 h-4 border-b-2 border-l-2 border-[#A855F7]" />
-          <span className="absolute -bottom-1 -right-1 w-4 h-4 border-b-2 border-r-2 border-[#F59E0B]" />
+        {/* Top Editorial Telemetry Bar */}
+        <div className="max-w-[1320px] w-full mx-auto flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 px-3.5 py-2 bg-[#0B0B10]/90 border border-[#F4F1EA]/12">
+            <ColorfulLogo size="sm" animated={false} glow />
+            <div className="leading-tight">
+              <p className="font-mono text-[10px] tracking-[0.26em] uppercase text-[#22D3EE]">
+                THE MEMORY THIEF
+              </p>
+              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-[#A8A29E]">
+                MNEMOSYNE SOVEREIGN SEAL · 38 VOLUMES
+              </p>
+            </div>
+          </div>
 
-          {/* Glowing Colorful Emblem */}
-          <ColorfulLogo size="xl" animated glow />
+          <div className="px-3.5 py-2 bg-[#0B0B10]/90 border border-[#F4F1EA]/12 text-right font-mono text-[11px] tracking-[0.2em] uppercase text-[#F4F1EA]/85 tabular-nums">
+            <span>{progressPct}%</span>
+            <span className="text-[#A8A29E] mx-2">·</span>
+            <span className="text-[#FF2E63]">{secondsLeft}s</span>
+          </div>
         </div>
 
-        {/* Chromatic Multi-stop Hairline */}
-        <div
-          className="w-48 sm:w-72 h-[2px] mt-8 mb-5 origin-center tmt-intro-line shadow-[0_0_12px_rgba(225,29,72,0.5)]"
-          style={{
-            background:
-              'linear-gradient(90deg, transparent 0%, #FF2E63 25%, #A855F7 50%, #06B6D4 75%, transparent 100%)',
-          }}
-        />
+        {/* Lower-Third Hero Lockup & Interactive Aura Surge Controls */}
+        <div className="max-w-2xl w-full mx-auto flex flex-col items-center text-center pb-2 sm:pb-4 tmt-intro-text">
+          <div
+            className="w-40 sm:w-64 h-[2px] mb-4 origin-center tmt-intro-line"
+            style={{
+              background:
+                'linear-gradient(90deg, transparent 0%, #FF2E63 25%, #A855F7 50%, #22D3EE 75%, transparent 100%)',
+            }}
+          />
 
-        {/* Editorial Title with Prismatic Shimmer */}
-        <div className="text-center space-y-2.5 tmt-intro-text">
-          <p className="text-[11px] sm:text-xs font-mono tracking-[0.28em] uppercase text-[#22D3EE]">
-            THE MEMORY THIEF
+          <p className="text-[11px] font-mono tracking-[0.3em] uppercase text-[#22D3EE] mb-1.5">
+            MOVE POINTER TO ORBIT · HOLD TO AMPLIFY AURA
           </p>
+
           <h2
-            className="font-editorial text-3xl sm:text-5xl font-bold tracking-[0.16em] uppercase bg-clip-text text-transparent tmt-memory-shimmer-text drop-shadow-[0_2px_12px_rgba(255,255,255,0.18)]"
+            className="font-editorial text-3xl sm:text-5xl font-bold tracking-[0.16em] uppercase bg-clip-text text-transparent tmt-memory-shimmer-text"
             style={{
               backgroundImage:
                 'linear-gradient(90deg, #F4F1EA 0%, #FF2E63 25%, #F4F1EA 50%, #22D3EE 75%, #F4F1EA 100%)',
@@ -157,37 +210,57 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
           >
             NEW MEMORY LOADING
           </h2>
-          <p className="font-editorial italic text-base sm:text-lg text-[#F4F1EA]/80 tracking-wide">
+
+          <p className="font-editorial italic text-base sm:text-lg text-[#F4F1EA]/85 tracking-wide mt-1">
             Some memories were never yours.
           </p>
 
-          {/* Animated Prismatic Loading Bar synced to 32s */}
-          <div className="w-56 sm:w-72 h-1.5 mx-auto mt-4 bg-[#1D1D24] border border-white/10 overflow-hidden">
+          {/* Prismatic Loading Bar */}
+          <div className="w-60 sm:w-80 h-1.5 mt-4 bg-[#16161C] border border-[#F4F1EA]/12 overflow-hidden">
             <div
               className="h-full transition-[width] duration-150 ease-linear"
               style={{
-                width: `${Math.min(100, Math.round((elapsedMs / INTRO_DURATION_MS) * 100))}%`,
+                width: `${progressPct}%`,
                 background:
-                  'linear-gradient(90deg, #FF2E63 0%, #A855F7 50%, #06B6D4 100%)',
+                  'linear-gradient(90deg, #FF2E63 0%, #A855F7 50%, #22D3EE 100%)',
               }}
             />
           </div>
-          <p className="text-[11px] font-mono tracking-[0.22em] uppercase text-[#A8A29E]/80 tabular-nums pt-1">
-            {Math.min(100, Math.round((elapsedMs / INTRO_DURATION_MS) * 100))}% ·{' '}
-            {Math.max(0, Math.ceil((INTRO_DURATION_MS - elapsedMs) / 1000))}s
-          </p>
-        </div>
 
-        {/* Skip / Enter Action */}
-        {!isExiting && (
-          <button
-            type="button"
-            onClick={finishIntro}
-            className="mt-8 px-5 py-2 text-xs font-mono uppercase tracking-widest text-[#F4F1EA] bg-white/5 hover:bg-white/10 border border-white/15 hover:border-[#FF2E63]/60 rounded-full transition-all duration-300 cursor-pointer shadow-lg hover:shadow-[0_0_20px_rgba(225,29,72,0.3)]"
-          >
-            Enter Universe
-          </button>
-        )}
+          {/* Interactive Actions (pointer-events-auto) */}
+          {!isExiting && (
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3 pointer-events-auto">
+              <button
+                type="button"
+                onPointerDown={() => setIsSurging(true)}
+                onPointerUp={() => setIsSurging(false)}
+                onPointerLeave={() => setIsSurging(false)}
+                onPointerCancel={() => setIsSurging(false)}
+                onKeyDown={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') setIsSurging(true);
+                }}
+                onKeyUp={() => setIsSurging(false)}
+                className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-mono uppercase tracking-[0.18em] transition-all cursor-pointer border ${
+                  isSurging
+                    ? 'bg-[#FF2E63] text-[#F4F1EA] border-[#22D3EE] shadow-[0_0_28px_rgba(255,46,99,0.65)] scale-[1.03]'
+                    : 'bg-[#0B0B10]/90 text-[#F4F1EA] border-[#22D3EE]/50 hover:border-[#22D3EE] shadow-[0_0_18px_rgba(34,211,238,0.2)]'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isSurging ? 'Aura Overdrive Active' : 'Hold to Surge Aura'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={triggerExit}
+                className="inline-flex items-center gap-2 px-6 py-2.5 text-xs font-mono uppercase tracking-[0.18em] text-[#F4F1EA] bg-[#B91C1C] hover:bg-[#991B1B] border border-[#FF2E63]/60 transition-all cursor-pointer shadow-[0_0_24px_rgba(185,28,28,0.45)]"
+              >
+                <span>Enter Universe</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

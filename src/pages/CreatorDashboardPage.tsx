@@ -301,9 +301,12 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     if (!itemId) return;
     setLoadingStudioContent(true);
     try {
-      // 1. Check local/IndexedDB storage first
+      // 1. Check local/IndexedDB storage first (ignore stale /api/media/ paths on static hosts)
       const local = await getCatalogueContentLocal(itemId);
-      if (local && (local.pages.length > 0 || local.pdfUrl)) {
+      const hasStaleServerPath =
+        Boolean(local?.pdfUrl?.startsWith('/api/media/')) ||
+        Boolean(local?.pages?.some((p) => p.url?.startsWith('/api/media/')));
+      if (local && !hasStaleServerPath && (local.pages.length > 0 || local.pdfUrl)) {
         const rawPages = Array.isArray(local.pages) ? local.pages : [];
         const resolvedLocalPages = await Promise.all(
           rawPages.map(async (p) =>
@@ -313,7 +316,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
           ),
         );
         const resolvedPdf = local.pdfUrl?.startsWith('fschunk:')
-          ? await fetchPdfBlobUrlFromFirestore(itemId, local.pdfStoragePath || '')
+          ? await fetchPdfBlobUrlFromFirestore(itemId, local.pdfStoragePath || '').catch(() => '')
           : await resolveStoredPdfUrl(local.pdfUrl, local.pdfStoragePath);
         studioPagesRef.current = resolvedLocalPages;
         studioPdfUrlRef.current = local.pdfUrl?.startsWith('fschunk:')
@@ -417,6 +420,17 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       void loadStudioContent(uploadTargetId);
     }
   }, [isCreator, loadStudioContent, tab, uploadTargetId]);
+
+  useEffect(() => {
+    const hasActiveUpload = uploadTasks.some((t) => t.status === 'uploading');
+    if (!hasActiveUpload) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [uploadTasks]);
 
   const ensureStorageProbed = useCallback(async (): Promise<void> => {
     if (storageUnavailableRef.current) return;
@@ -1062,8 +1076,10 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
     targetType: 'page' | 'cover' | 'pdf',
     taskId: string,
     displayOverrideUrl?: string,
+    pinnedTarget?: CatalogueItem,
   ) => {
-    if (!uploadTargetItem) return;
+    const targetItem = pinnedTarget || uploadTargetItem;
+    if (!targetItem) return;
     const signedMap = await signVaultUrlsIfNeeded([url]);
     const displayUrl = displayOverrideUrl || signedMap[url] || url;
 
@@ -1090,7 +1106,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       studioPagesRef.current = nextPages;
       setStudioPages(nextPages);
       await enqueueStudioPersist(
-        uploadTargetItem,
+        targetItem,
         nextPages,
         studioPdfUrlRef.current,
         studioPdfPathRef.current,
@@ -1098,8 +1114,8 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       );
       notify(
         isCloudAdmin
-          ? `Uploaded and published "${file.name}" to Cloud for ${uploadTargetItem.title}. Visible to all readers.`
-          : `Saved "${file.name}" locally for ${uploadTargetItem.title}. Enable Cloud Publishing to share with all readers.`,
+          ? `Uploaded and published "${file.name}" to Cloud for ${targetItem.title}. Visible to all readers.`
+          : `Saved "${file.name}" locally for ${targetItem.title}. Enable Cloud Publishing to share with all readers.`,
       );
     } else if (targetType === 'cover') {
       const cleanCoverUrl =
@@ -1107,18 +1123,18 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
           ? url
           : url.split('?')[0];
       const updatedItem: CatalogueItem = {
-        ...uploadTargetItem,
+        ...targetItem,
         coverUrl: cleanCoverUrl,
         coverStoragePath: storagePath,
       };
       await upsertLocalRecord('catalogue', updatedItem);
-      if (editItem && editItem.id === uploadTargetItem.id) {
+      if (editItem && editItem.id === targetItem.id) {
         setEditItem({ ...updatedItem, coverUrl: displayUrl });
       }
       if (isCloudAdmin) {
         try {
-          await ensureCatalogueDocExists(uploadTargetItem);
-          await updateDoc(doc(db, 'catalogue', uploadTargetItem.id), {
+          await ensureCatalogueDocExists(targetItem);
+          await updateDoc(doc(db, 'catalogue', targetItem.id), {
             coverUrl: cleanCoverUrl.slice(0, 1200),
             coverStoragePath: storagePath.slice(0, 500),
             updatedAt: serverTimestamp(),
@@ -1132,8 +1148,8 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       await reloadAllData();
       notify(
         isCloudAdmin
-          ? `Cover published to Cloud for ${uploadTargetItem.title}. Visible to all readers.`
-          : `Cover saved locally for ${uploadTargetItem.title}. Enable Cloud Publishing to share with all readers.`,
+          ? `Cover published to Cloud for ${targetItem.title}. Visible to all readers.`
+          : `Cover saved locally for ${targetItem.title}. Enable Cloud Publishing to share with all readers.`,
       );
     } else if (targetType === 'pdf') {
       studioPdfUrlRef.current = url;
@@ -1141,21 +1157,21 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       setStudioPdfUrl(displayUrl);
       setStudioPdfPath(storagePath);
       await enqueueStudioPersist(
-        uploadTargetItem,
+        targetItem,
         studioPagesRef.current,
         url,
         storagePath,
         studioNoticeRef.current,
       );
       await upsertLocalRecord('catalogue', {
-        ...uploadTargetItem,
+        ...targetItem,
         hasPdf: true,
       });
       await reloadAllData();
       notify(
         isCloudAdmin
-          ? `PDF edition published to Cloud for ${uploadTargetItem.title}. Visible to all readers on every device!`
-          : `PDF saved locally for ${uploadTargetItem.title}. Enable Cloud Publishing so everyone can read it.`,
+          ? `PDF edition published to Cloud for ${targetItem.title}. Visible to all readers on every device!`
+          : `PDF saved locally for ${targetItem.title}. Enable Cloud Publishing so everyone can read it.`,
       );
     }
   };
@@ -1405,14 +1421,16 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
       ];
     });
 
+    const targetSnapshot = uploadTargetItem;
+
     if (isCloudAdmin) {
       void (async () => {
         try {
-          await ensureCatalogueDocExists(uploadTargetItem);
+          await ensureCatalogueDocExists(targetSnapshot);
           if (targetType === 'pdf') {
-            invalidatePdfBlobCache(uploadTargetItem.id);
+            invalidatePdfBlobCache(targetSnapshot.id);
             const res = await uploadPdfChunksToFirestore(
-              uploadTargetItem.id,
+              targetSnapshot.id,
               file,
               file.name,
               user.uid,
@@ -1430,10 +1448,11 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
               targetType,
               taskId,
               previewBlobUrl,
+              targetSnapshot,
             );
           } else if (targetType === 'cover') {
             const clientSaved = await saveMediaFileClientSide(
-              uploadTargetItem.id,
+              targetSnapshot.id,
               'cover',
               file,
               (pct) => {
@@ -1445,23 +1464,24 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
               },
             );
             const refUrl = await uploadPublicMediaToFirestore(
-              `cover_${uploadTargetItem.id}`,
+              `cover_${targetSnapshot.id}`,
               'cover',
               clientSaved.url,
-              Boolean(uploadTargetItem.isPublished),
+              Boolean(targetSnapshot.isPublished),
               user.uid,
             );
             await finishCompletedUpload(
               refUrl,
-              `publicMedia/cover_${uploadTargetItem.id}`,
+              `publicMedia/cover_${targetSnapshot.id}`,
               file,
               targetType,
               taskId,
               clientSaved.url,
+              targetSnapshot,
             );
           } else {
             const clientSaved = await saveMediaFileClientSide(
-              uploadTargetItem.id,
+              targetSnapshot.id,
               'page',
               file,
               (pct) => {
@@ -1474,7 +1494,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
             );
             const pageId = `pg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
             const refUrl = await uploadPageImageToFirestore(
-              uploadTargetItem.id,
+              targetSnapshot.id,
               pageId,
               clientSaved.url,
               user.uid,
@@ -1486,6 +1506,7 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
               targetType,
               taskId,
               clientSaved.url,
+              targetSnapshot,
             );
           }
         } catch (cloudErr) {
@@ -2765,12 +2786,19 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
                     </label>
                     <select
                       value={editItem.status}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextStatus = e.target.value as ContentStatus;
                         setEditItem({
                           ...editItem,
-                          status: e.target.value as ContentStatus,
-                        })
-                      }
+                          status: nextStatus,
+                          isPublished:
+                            nextStatus === 'AVAILABLE'
+                              ? true
+                              : nextStatus === 'PRIVATE' || nextStatus === 'DRAFT'
+                                ? false
+                                : editItem.isPublished,
+                        });
+                      }}
                       className="w-full px-3 py-2 bg-[#0E0E10] border border-[#F4F1EA]/15 text-sm text-[#F4F1EA]"
                     >
                       <option value="AVAILABLE">AVAILABLE</option>
@@ -3101,6 +3129,45 @@ export const CreatorDashboardPage: React.FC<CreatorDashboardPageProps> = ({
               )}
             </div>
           </div>
+
+          {uploadTargetItem && (
+            <div className="border border-[#F4F1EA]/12 bg-[#161619] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-xs font-mono uppercase tracking-wider text-[#A8A29E]">
+                  Target Cross-Device Status ·{' '}
+                  <span
+                    className={
+                      uploadTargetItem.status === 'AVAILABLE' && uploadTargetItem.isPublished
+                        ? 'text-emerald-400'
+                        : 'text-amber-300'
+                    }
+                  >
+                    {uploadTargetItem.status === 'AVAILABLE' && uploadTargetItem.isPublished
+                      ? 'LIVE ON ALL DEVICES'
+                      : `${uploadTargetItem.status} · ${uploadTargetItem.isPublished ? 'Published' : 'Unpublished (Hidden)'}`}
+                  </span>
+                </p>
+                <p className="text-xs text-[#A8A29E]">
+                  {studioPdfUrl && !studioPdfUrl.startsWith('/api/media/')
+                    ? 'Cloud PDF verified ready for readers.'
+                    : studioPages.length > 0
+                      ? `${studioPages.length} pages ready.`
+                      : 'No Cloud PDF or manga pages uploaded yet for this entry (keep this tab open until 100%).'}
+                </p>
+              </div>
+              {(uploadTargetItem.status !== 'AVAILABLE' || !uploadTargetItem.isPublished) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleQuickToggleStatus(uploadTargetItem, 'AVAILABLE', true)
+                  }
+                  className="shrink-0 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-xs font-medium uppercase tracking-wider cursor-pointer"
+                >
+                  Make Available &amp; Publish Live
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Drag & Drop Page & PDF Uploader */}
           <div

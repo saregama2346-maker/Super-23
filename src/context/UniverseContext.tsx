@@ -515,8 +515,8 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     if (catDocs.length === 0) {
       baseCatalogue = canonicalCatalogue;
       setIsUsingFallbackCatalogue(true);
-    } else if (!hasSeededConfig && catDocs.length < 38) {
-      // Merge partial Firestore uploads (e.g. Vol 01 PDF/cover) over the canonical 38-volume catalogue
+    } else if (catDocs.length < canonicalCatalogue.length) {
+      // Merge partial Firestore uploads (e.g. Vol 01 PDF/cover or newly created books) over the canonical catalogue
       const mergedMap = new Map<string, CatalogueItem>();
       for (const item of canonicalCatalogue) {
         mergedMap.set(item.id, item);
@@ -628,11 +628,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         ? archRes.value
         : [];
     const baseArchive =
-      archDocs.length > 0
-        ? archDocs
-        : !hasSeededConfig
-          ? SAMPLE_ARCHIVE_FILES
-          : [];
+      archDocs.length > 0 ? archDocs : SAMPLE_ARCHIVE_FILES;
     const mergedArchive = applyCollectionOverrides(
       baseArchive,
       localOverrides.archiveFiles,
@@ -654,11 +650,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         ? newsRes.value
         : [];
     const baseNews =
-      newsDocs.length > 0
-        ? newsDocs
-        : !hasSeededConfig
-          ? SAMPLE_ANNOUNCEMENTS
-          : [];
+      newsDocs.length > 0 ? newsDocs : SAMPLE_ANNOUNCEMENTS;
     const mergedNews = applyCollectionOverrides(
       baseNews,
       localOverrides.announcements,
@@ -675,8 +667,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       pollRes.status === 'fulfilled' && Array.isArray(pollRes.value)
         ? pollRes.value
         : [];
-    const basePolls =
-      pollDocs.length > 0 ? pollDocs : !hasSeededConfig ? SAMPLE_POLLS : [];
+    const basePolls = pollDocs.length > 0 ? pollDocs : SAMPLE_POLLS;
     setPolls(applyCollectionOverrides(basePolls, localOverrides.polls));
 
     const challengeDocs =
@@ -684,11 +675,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         ? challengeRes.value
         : [];
     const baseChallenges =
-      challengeDocs.length > 0
-        ? challengeDocs
-        : !hasSeededConfig
-          ? SAMPLE_CHALLENGES
-          : [];
+      challengeDocs.length > 0 ? challengeDocs : SAMPLE_CHALLENGES;
     setChallenges(
       applyCollectionOverrides(baseChallenges, localOverrides.challenges),
     );
@@ -708,7 +695,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : '';
       if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'thememoryverse.vercel.app';
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'memoryverse-umber.vercel.app';
         throw new Error(
           `Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains to enable Cloud Publishing on this domain.`,
         );
@@ -811,10 +798,15 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         let resolvedPdfUrl = content.pdfUrl || '';
         if (resolvedPdfUrl.startsWith('fschunk:')) {
-          resolvedPdfUrl = await fetchPdfBlobUrlFromFirestore(
-            item.id,
-            content.pdfStoragePath || '',
-          );
+          try {
+            resolvedPdfUrl = await fetchPdfBlobUrlFromFirestore(
+              item.id,
+              content.pdfStoragePath || '',
+            );
+          } catch (chunkErr) {
+            console.warn('Cloud PDF segment assembly failed:', chunkErr);
+            resolvedPdfUrl = '';
+          }
         } else if (resolvedPdfUrl && resolvedPdfUrl.startsWith('/api/media/')) {
           const pdfAlive = await isMediaUrlReachable(resolvedPdfUrl);
           if (!pdfAlive) {

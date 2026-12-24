@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowRight, BookOpen, FileText, Lock, ShieldAlert } from 'lucide-react';
 import { useUniverse } from '../context/UniverseContext';
 import { ArtworkImage } from '../components/ArtworkImage';
+import { AuraChronicleScene } from '../components/AuraChronicleScene';
 import { HERO_ARTWORK, MAIN_ARCS } from '../data/canonicalCatalogue';
 
 interface HomePageProps {
@@ -18,6 +19,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     loading,
   } = useUniverse();
 
+  const [heroTilt, setHeroTilt] = useState({ rx: 0, ry: 0, hovering: false });
+
   const featuredVolume =
     catalogue.find((item) => item.id === siteConfig.featuredVolumeId) ||
     catalogue.find((item) => item.id === 'vol-01') ||
@@ -25,16 +28,49 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
   const availableReleases = catalogue
     .filter((item) => item.status === 'AVAILABLE')
+    .sort((a, b) => {
+      const aScore = (a.hasPdf || a.pageCount > 0 || !a.isSample ? 1 : 0);
+      const bScore = (b.hasPdf || b.pageCount > 0 || !b.isSample ? 1 : 0);
+      if (aScore !== bScore) return bScore - aScore;
+      return a.number - b.number;
+    })
     .slice(0, 4);
 
   const recentNews = announcements.slice(0, 3);
   const highlightedCharacters = characters.slice(0, 3);
 
+  const handleHeroPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = (e.clientX - rect.left) / rect.width - 0.5;
+    const ny = (e.clientY - rect.top) / rect.height - 0.5;
+    setHeroTilt({
+      rx: -ny * 9,
+      ry: nx * 11,
+      hovering: true,
+    });
+  };
+
+  const resetHeroTilt = () => {
+    setHeroTilt({ rx: 0, ry: 0, hovering: false });
+  };
+
   return (
     <div>
-      {/* Hero Section */}
+      {/* Hero Section with Ambient 3D WebGL Sovereign Depth */}
       <section className="relative border-b border-[#F4F1EA]/10 overflow-hidden">
-        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-20">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-55"
+        >
+          <AuraChronicleScene variant="hero" />
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0E0E10]/92 via-[#0E0E10]/68 to-[#0E0E10]/85"
+        />
+
+        <div className="relative z-10 max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-20">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-between space-y-8">
               <div className="space-y-6">
@@ -64,7 +100,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                         : '/library',
                     )
                   }
-                  className="inline-flex items-center gap-2.5 px-6 py-3.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-sm font-medium tracking-wide transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2.5 px-6 py-3.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-sm font-medium tracking-wide transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-[0_0_24px_rgba(185,28,28,0.35)]"
                 >
                   <BookOpen className="w-4 h-4" aria-hidden="true" />
                   <span>
@@ -76,7 +112,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 <button
                   type="button"
                   onClick={() => onNavigate('/library')}
-                  className="inline-flex items-center gap-2 px-6 py-3.5 border border-[#F4F1EA]/20 hover:border-[#F4F1EA]/50 text-[#F4F1EA] text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 bg-[#0E0E10]/85 border border-[#F4F1EA]/20 hover:border-[#F4F1EA]/50 text-[#F4F1EA] text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <span>38-Volume Catalogue</span>
                   <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -84,15 +120,37 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               </div>
             </div>
 
-            <div className="lg:col-span-6 relative">
-              <div className="relative h-full min-h-[320px] lg:min-h-[440px] border border-[#F4F1EA]/15 overflow-hidden bg-[#161619]">
+            <div
+              className="lg:col-span-6 relative"
+              style={{ perspective: '1200px' }}
+              onPointerMove={handleHeroPointerMove}
+              onPointerLeave={resetHeroTilt}
+            >
+              <div
+                className="relative h-full min-h-[320px] lg:min-h-[440px] border border-[#F4F1EA]/20 overflow-hidden bg-[#161619] transition-transform duration-300 ease-out will-change-transform"
+                style={{
+                  transform: `rotateX(${heroTilt.rx}deg) rotateY(${heroTilt.ry}deg)`,
+                  boxShadow: heroTilt.hovering
+                    ? '0 24px 60px rgba(0,0,0,0.75), 0 0 36px rgba(255,46,99,0.26), 0 0 24px rgba(34,211,238,0.16)'
+                    : '0 20px 50px rgba(0,0,0,0.6), 0 0 20px rgba(185,28,28,0.16)',
+                }}
+              >
                 <img
                   src={HERO_ARTWORK}
                   alt="The Memory Thief key visual illustration"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#0E0E10]/90 via-[#0E0E10]/25 to-transparent" />
+                {/* Prismatic top hairline accent */}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-0 top-0 h-[2px] opacity-85"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #FF2E63 0%, #A855F7 50%, #22D3EE 100%)',
+                  }}
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0E0E10]/92 via-[#0E0E10]/25 to-transparent" />
                 <div className="absolute bottom-0 left-0 right-0 p-6 flex items-end justify-between gap-4">
                   <div>
                     <p className="text-xs font-mono text-[#A8A29E]">
