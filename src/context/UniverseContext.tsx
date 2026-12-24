@@ -7,8 +7,10 @@ import React, {
   useState,
 } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -18,6 +20,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -72,6 +75,7 @@ import type {
 export interface ContentFetchResult {
   locked: boolean;
   message?: string;
+  pdfLoadError?: string;
   content?: CatalogueContent;
 }
 
@@ -96,7 +100,10 @@ interface UniverseContextValue {
   setCustomCreatorPassword: (newPass: string) => void;
   signOutUser: () => Promise<void>;
   reloadAllData: () => Promise<void>;
-  fetchItemContent: (item: CatalogueItem) => Promise<ContentFetchResult>;
+  fetchItemContent: (
+    item: CatalogueItem,
+    onProgress?: (pct: number) => void,
+  ) => Promise<ContentFetchResult>;
   seedCanonicalCatalogueToFirestore: () => Promise<void>;
 }
 
@@ -274,13 +281,32 @@ async function isMediaUrlReachable(url: string): Promise<boolean> {
   }
 }
 
+async function resolveCloudAdminStatus(nextUser: User): Promise<boolean> {
+  if (
+    nextUser.emailVerified &&
+    nextUser.email?.toLowerCase() === CREATOR_BOOTSTRAP_EMAIL.toLowerCase()
+  ) {
+    return true;
+  }
+  if (!nextUser.emailVerified) return false;
+  try {
+    const adminSnap = await withTimeout(
+      getDoc(doc(db, 'admins', nextUser.uid)),
+      3000,
+    );
+    return adminSnap.exists();
+  } catch {
+    return false;
+  }
+}
+
 export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isCreator, setIsCreator] = useState(false);
-  const [loading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isUsingFallbackCatalogue, setIsUsingFallbackCatalogue] = useState(false);
 
@@ -295,36 +321,37 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   const [challenges, setChallenges] = useState<MysteryChallenge[]>(SAMPLE_CHALLENGES);
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
 
+  const isCloudAdmin = Boolean(
+    user && isCreator && user.uid !== 'creator-daksh-bootstrap',
+  );
+
   useEffect(() => {
-    // Check if creator passcode session is active
     const savedPassAuth = localStorage.getItem('tmt_creator_pass_auth') === 'true';
     if (savedPassAuth) {
       setUser(CREATOR_MOCK_USER);
       setIsCreator(true);
-      setAuthReady(true);
-      return;
     }
 
     const fallbackTimer = setTimeout(() => {
       setAuthReady(true);
     }, 1500);
 
+    // Handle returning Google OAuth redirect flows (common on Android/iOS mobile)
+    void getRedirectResult(auth).catch(() => undefined);
+
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      // If a real verified creator Google session is active, prefer it over passcode mode
-      if (
-        nextUser &&
-        nextUser.emailVerified &&
-        nextUser.email?.toLowerCase() === CREATOR_BOOTSTRAP_EMAIL.toLowerCase()
-      ) {
-        localStorage.removeItem('tmt_creator_pass_auth');
-        setUser(nextUser);
-        setIsCreator(true);
-        clearTimeout(fallbackTimer);
-        setAuthReady(true);
-        return;
+      if (nextUser) {
+        const cloudAdmin = await resolveCloudAdminStatus(nextUser);
+        if (cloudAdmin) {
+          localStorage.removeItem('tmt_creator_pass_auth');
+          setUser(nextUser);
+          setIsCreator(true);
+          clearTimeout(fallbackTimer);
+          setAuthReady(true);
+          return;
+        }
       }
 
-      // If creator passcode session is active, keep creator clearance
       if (localStorage.getItem('tmt_creator_pass_auth') === 'true') {
         setUser(CREATOR_MOCK_USER);
         setIsCreator(true);
@@ -334,34 +361,9 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       setUser(nextUser);
-      if (!nextUser) {
-        setIsCreator(false);
-        clearTimeout(fallbackTimer);
-        setAuthReady(true);
-        return;
-      }
-
-      if (
-        nextUser.email?.toLowerCase() === CREATOR_BOOTSTRAP_EMAIL.toLowerCase()
-      ) {
-        setIsCreator(true);
-        clearTimeout(fallbackTimer);
-        setAuthReady(true);
-        return;
-      }
-
-      try {
-        const adminSnap = await withTimeout(
-          getDoc(doc(db, 'admins', nextUser.uid)),
-          3000,
-        );
-        setIsCreator(adminSnap.exists() && nextUser.emailVerified);
-      } catch {
-        setIsCreator(false);
-      } finally {
-        clearTimeout(fallbackTimer);
-        setAuthReady(true);
-      }
+      setIsCreator(false);
+      clearTimeout(fallbackTimer);
+      setAuthReady(true);
     });
 
     return () => {
@@ -370,11 +372,208 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
+  const applyCatalogueSnapshot = useCallback(
+    async (catDocs: CatalogueItem[], allowLocalSessionOverrides: boolean) => {
+      const canonicalCatalogue = buildCanonicalCatalogue();
+      const canonicalMap = new Map<string, CatalogueItem>();
+      for (const item of canonicalCatalogue) {
+        canonicalMap.set(item.id, item);
+      }
+
+      let baseCatalogue: CatalogueItem[];
+      if (catDocs.length === 0) {
+        baseCatalogue = canonicalCatalogue;
+        setIsUsingFallbackCatalogue(true);
+      } else if (catDocs.length < canonicalCatalogue.length) {
+        // Merge partial Firestore uploads (e.g. Vol 01 PDF/cover or newly created books) over canonical slots
+        const mergedMap = new Map<string, CatalogueItem>();
+        for (const item of canonicalCatalogue) {
+          mergedMap.set(item.id, item);
+        }
+        for (const docItem of catDocs) {
+          mergedMap.set(docItem.id, docItem);
+        }
+        baseCatalogue = Array.from(mergedMap.values());
+        setIsUsingFallbackCatalogue(false);
+      } else {
+        baseCatalogue = catDocs;
+        setIsUsingFallbackCatalogue(false);
+      }
+
+      let finalList = baseCatalogue;
+      if (allowLocalSessionOverrides) {
+        const localOverrides = await loadAllLocalOverrides();
+        finalList = applyCollectionOverrides(
+          baseCatalogue,
+          localOverrides.catalogue,
+        );
+      }
+
+      const sanitized = await Promise.all(
+        finalList.map(async (item) => {
+          if (!item.coverUrl) return item;
+          if (item.coverUrl.startsWith('fsmedia:')) {
+            const resolved = await fetchPublicMediaUrl(item.coverUrl);
+            return {
+              ...item,
+              coverUrl: resolved || canonicalMap.get(item.id)?.coverUrl || '',
+            };
+          }
+          if (
+            item.coverUrl.startsWith('/src/assets/') ||
+            item.coverUrl.startsWith('/api/media/')
+          ) {
+            const alive = await isMediaUrlReachable(item.coverUrl);
+            if (!alive) {
+              return {
+                ...item,
+                coverUrl: canonicalMap.get(item.id)?.coverUrl || '',
+              };
+            }
+          }
+          return item;
+        }),
+      );
+
+      setCatalogue(sortCatalogueItems(sanitized));
+    },
+    [],
+  );
+
+  const applyCharacterSnapshot = useCallback(
+    async (charDocs: CharacterProfile[], allowLocalSessionOverrides: boolean) => {
+      const nonPlaceholderChars = charDocs.filter(
+        (c) => c.id !== 'char-sample-01' && c.id !== 'char-sample-02',
+      );
+      const officialCharMap = new Map<string, CharacterProfile>();
+      for (const official of SAMPLE_CHARACTERS) {
+        officialCharMap.set(official.id, official);
+      }
+      const charMap = new Map<string, CharacterProfile>(officialCharMap);
+      for (const remote of nonPlaceholderChars) {
+        const official = officialCharMap.get(remote.id);
+        const imageNeedsFallback =
+          !remote.imageUrl ||
+          remote.imageUrl.startsWith('/src/assets/') ||
+          remote.imageUrl.startsWith('/api/media/');
+        charMap.set(remote.id, {
+          ...remote,
+          imageUrl:
+            imageNeedsFallback && official
+              ? official.imageUrl
+              : remote.imageUrl.startsWith('/src/assets/') ||
+                  remote.imageUrl.startsWith('/api/media/')
+                ? ''
+                : remote.imageUrl,
+        });
+      }
+
+      let finalChars = Array.from(charMap.values());
+      if (allowLocalSessionOverrides) {
+        const localOverrides = await loadAllLocalOverrides();
+        finalChars = applyCollectionOverrides(finalChars, localOverrides.characters);
+      }
+
+      const resolvedChars = await Promise.all(
+        finalChars.map(async (ch) =>
+          ch.imageUrl?.startsWith('fsmedia:')
+            ? {
+                ...ch,
+                imageUrl:
+                  (await fetchPublicMediaUrl(ch.imageUrl)) ||
+                  officialCharMap.get(ch.id)?.imageUrl ||
+                  '',
+              }
+            : ch,
+        ),
+      );
+      setCharacters([...resolvedChars].sort((a, b) => a.order - b.order));
+    },
+    [],
+  );
+
+  const applyArchiveSnapshot = useCallback(
+    async (archDocs: ArchiveFile[], allowLocalSessionOverrides: boolean) => {
+      let baseArchive = archDocs.length > 0 ? archDocs : SAMPLE_ARCHIVE_FILES;
+      if (allowLocalSessionOverrides) {
+        const localOverrides = await loadAllLocalOverrides();
+        baseArchive = applyCollectionOverrides(
+          baseArchive,
+          localOverrides.archiveFiles,
+        );
+      }
+      const resolvedArchive = await Promise.all(
+        baseArchive.map(async (af) =>
+          af.imageUrl?.startsWith('fsmedia:')
+            ? {
+                ...af,
+                imageUrl: (await fetchPublicMediaUrl(af.imageUrl)) || '',
+              }
+            : af.imageUrl?.startsWith('/api/media/')
+              ? { ...af, imageUrl: '' }
+              : af,
+        ),
+      );
+      setArchiveFiles([...resolvedArchive].sort((a, b) => a.order - b.order));
+    },
+    [],
+  );
+
+  const applyAnnouncementSnapshot = useCallback(
+    async (newsDocs: Announcement[], allowLocalSessionOverrides: boolean) => {
+      let baseNews = newsDocs.length > 0 ? newsDocs : SAMPLE_ANNOUNCEMENTS;
+      if (allowLocalSessionOverrides) {
+        const localOverrides = await loadAllLocalOverrides();
+        baseNews = applyCollectionOverrides(
+          baseNews,
+          localOverrides.announcements,
+        );
+      }
+      setAnnouncements(
+        [...baseNews].sort((a, b) => Number(b.isPinned) - Number(a.isPinned)),
+      );
+    },
+    [],
+  );
+
+  const applyPollsSnapshot = useCallback(
+    async (pollDocs: ReaderPoll[], allowLocalSessionOverrides: boolean) => {
+      let basePolls = pollDocs.length > 0 ? pollDocs : SAMPLE_POLLS;
+      if (allowLocalSessionOverrides) {
+        const localOverrides = await loadAllLocalOverrides();
+        basePolls = applyCollectionOverrides(basePolls, localOverrides.polls);
+      }
+      setPolls(basePolls);
+    },
+    [],
+  );
+
+  const applyChallengesSnapshot = useCallback(
+    async (
+      challengeDocs: MysteryChallenge[],
+      allowLocalSessionOverrides: boolean,
+    ) => {
+      let baseChallenges =
+        challengeDocs.length > 0 ? challengeDocs : SAMPLE_CHALLENGES;
+      if (allowLocalSessionOverrides) {
+        const localOverrides = await loadAllLocalOverrides();
+        baseChallenges = applyCollectionOverrides(
+          baseChallenges,
+          localOverrides.challenges,
+        );
+      }
+      setChallenges(baseChallenges);
+    },
+    [],
+  );
+
   const reloadAllData = useCallback(async () => {
     if (!authReady) return;
     setLoadError(null);
 
-    const catQuery = isCreator
+    const allowLocalSessionOverrides = isCreator && !isCloudAdmin;
+
+    const catQuery = isCloudAdmin
       ? query(collection(db, 'catalogue'), limit(200))
       : query(
           collection(db, 'catalogue'),
@@ -382,7 +581,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
           where('status', 'in', PUBLIC_STATUSES),
           limit(200),
         );
-    const charQuery = isCreator
+    const charQuery = isCloudAdmin
       ? query(collection(db, 'characters'), limit(100))
       : query(
           collection(db, 'characters'),
@@ -390,7 +589,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
           where('status', 'in', PUBLIC_STATUSES),
           limit(100),
         );
-    const archQuery = isCreator
+    const archQuery = isCloudAdmin
       ? query(collection(db, 'archiveFiles'), limit(150))
       : query(
           collection(db, 'archiveFiles'),
@@ -398,14 +597,14 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
           where('status', 'in', PUBLIC_STATUSES),
           limit(150),
         );
-    const newsQuery = isCreator
+    const newsQuery = isCloudAdmin
       ? query(collection(db, 'announcements'), limit(100))
       : query(
           collection(db, 'announcements'),
           where('isPublished', '==', true),
           limit(100),
         );
-    const theoryQuery = isCreator
+    const theoryQuery = isCloudAdmin
       ? query(
           collection(db, 'readerTheories'),
           orderBy('createdAt', 'desc'),
@@ -416,10 +615,10 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
           where('isPublished', '==', true),
           limit(80),
         );
-    const pollQuery = isCreator
+    const pollQuery = isCloudAdmin
       ? query(collection(db, 'polls'), limit(30))
       : query(collection(db, 'polls'), where('isPublished', '==', true), limit(30));
-    const challengeQuery = isCreator
+    const challengeQuery = isCloudAdmin
       ? query(collection(db, 'challenges'), limit(40))
       : query(
           collection(db, 'challenges'),
@@ -434,10 +633,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       try {
         return await withTimeout(sdkPromise, 6000);
       } catch {
-        if (!isCreator) {
-          return await restLoader();
-        }
-        return null;
+        return await restLoader();
       }
     };
 
@@ -494,198 +690,202 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       })(),
     ]);
 
-    const localOverrides = await loadAllLocalOverrides();
-
     const loadedConfig =
       configRes.status === 'fulfilled' ? configRes.value : null;
-    const hasSeededConfig = Boolean(loadedConfig);
-    setSiteConfig(localOverrides.siteConfig || loadedConfig || DEFAULT_SITE_CONFIG);
+    if (allowLocalSessionOverrides) {
+      const localOverrides = await loadAllLocalOverrides();
+      setSiteConfig(localOverrides.siteConfig || loadedConfig || DEFAULT_SITE_CONFIG);
+    } else {
+      setSiteConfig(loadedConfig || DEFAULT_SITE_CONFIG);
+    }
 
     const catDocs =
       catRes.status === 'fulfilled' && Array.isArray(catRes.value)
         ? catRes.value
         : [];
-    const canonicalCatalogue = buildCanonicalCatalogue();
-    const canonicalMap = new Map<string, CatalogueItem>();
-    for (const item of canonicalCatalogue) {
-      canonicalMap.set(item.id, item);
-    }
-
-    let baseCatalogue: CatalogueItem[];
-    if (catDocs.length === 0) {
-      baseCatalogue = canonicalCatalogue;
-      setIsUsingFallbackCatalogue(true);
-    } else if (catDocs.length < canonicalCatalogue.length) {
-      // Merge partial Firestore uploads (e.g. Vol 01 PDF/cover or newly created books) over the canonical catalogue
-      const mergedMap = new Map<string, CatalogueItem>();
-      for (const item of canonicalCatalogue) {
-        mergedMap.set(item.id, item);
-      }
-      for (const docItem of catDocs) {
-        mergedMap.set(docItem.id, docItem);
-      }
-      baseCatalogue = Array.from(mergedMap.values());
-      setIsUsingFallbackCatalogue(false);
-    } else {
-      baseCatalogue = catDocs;
-      setIsUsingFallbackCatalogue(false);
-    }
-
-    // Replace dead /api/media/ or legacy /src/assets/ cover paths with bundled covers,
-    // and resolve cross-device fsmedia: references stored in Firestore publicMedia.
-    const sanitizedCatalogue = await Promise.all(
-      baseCatalogue.map(async (item) => {
-        if (!item.coverUrl) return item;
-        if (item.coverUrl.startsWith('fsmedia:')) {
-          const resolved = await fetchPublicMediaUrl(item.coverUrl);
-          return {
-            ...item,
-            coverUrl: resolved || canonicalMap.get(item.id)?.coverUrl || '',
-          };
-        }
-        if (item.coverUrl.startsWith('/src/assets/') || item.coverUrl.startsWith('/api/media/')) {
-          const alive = await isMediaUrlReachable(item.coverUrl);
-          if (!alive) {
-            return {
-              ...item,
-              coverUrl: canonicalMap.get(item.id)?.coverUrl || '',
-            };
-          }
-        }
-        return item;
-      }),
-    );
-
-    const mergedCatalogue = applyCollectionOverrides(
-      sanitizedCatalogue,
-      localOverrides.catalogue,
-    );
-    const resolvedMergedCatalogue = await Promise.all(
-      mergedCatalogue.map(async (item) =>
-        item.coverUrl?.startsWith('fsmedia:')
-          ? {
-              ...item,
-              coverUrl:
-                (await fetchPublicMediaUrl(item.coverUrl)) ||
-                canonicalMap.get(item.id)?.coverUrl ||
-                '',
-            }
-          : item,
-      ),
-    );
-    setCatalogue(sortCatalogueItems(resolvedMergedCatalogue));
-
     const charDocs =
       charRes.status === 'fulfilled' && Array.isArray(charRes.value)
         ? charRes.value
         : [];
-    // Always ensure the 9 official PDF characters are registered unless explicitly deleted by creator
-    const nonPlaceholderChars = charDocs.filter(
-      (c) => c.id !== 'char-sample-01' && c.id !== 'char-sample-02',
-    );
-    const officialCharMap = new Map<string, CharacterProfile>();
-    for (const official of SAMPLE_CHARACTERS) {
-      officialCharMap.set(official.id, official);
-    }
-    const charMap = new Map<string, CharacterProfile>(officialCharMap);
-    for (const remote of nonPlaceholderChars) {
-      const official = officialCharMap.get(remote.id);
-      const imageNeedsFallback =
-        !remote.imageUrl ||
-        remote.imageUrl.startsWith('/src/assets/') ||
-        remote.imageUrl.startsWith('/api/media/');
-      charMap.set(remote.id, {
-        ...remote,
-        imageUrl:
-          imageNeedsFallback && official
-            ? official.imageUrl
-            : remote.imageUrl.startsWith('/src/assets/')
-              ? ''
-              : remote.imageUrl,
-      });
-    }
-    const mergedChars = applyCollectionOverrides(
-      Array.from(charMap.values()),
-      localOverrides.characters,
-    );
-    const resolvedChars = await Promise.all(
-      mergedChars.map(async (ch) =>
-        ch.imageUrl?.startsWith('fsmedia:')
-          ? {
-              ...ch,
-              imageUrl:
-                (await fetchPublicMediaUrl(ch.imageUrl)) ||
-                officialCharMap.get(ch.id)?.imageUrl ||
-                '',
-            }
-          : ch,
-      ),
-    );
-    setCharacters([...resolvedChars].sort((a, b) => a.order - b.order));
-
     const archDocs =
       archRes.status === 'fulfilled' && Array.isArray(archRes.value)
         ? archRes.value
         : [];
-    const baseArchive =
-      archDocs.length > 0 ? archDocs : SAMPLE_ARCHIVE_FILES;
-    const mergedArchive = applyCollectionOverrides(
-      baseArchive,
-      localOverrides.archiveFiles,
-    );
-    const resolvedArchive = await Promise.all(
-      mergedArchive.map(async (af) =>
-        af.imageUrl?.startsWith('fsmedia:')
-          ? {
-              ...af,
-              imageUrl: (await fetchPublicMediaUrl(af.imageUrl)) || '',
-            }
-          : af,
-      ),
-    );
-    setArchiveFiles([...resolvedArchive].sort((a, b) => a.order - b.order));
-
     const newsDocs =
       newsRes.status === 'fulfilled' && Array.isArray(newsRes.value)
         ? newsRes.value
         : [];
-    const baseNews =
-      newsDocs.length > 0 ? newsDocs : SAMPLE_ANNOUNCEMENTS;
-    const mergedNews = applyCollectionOverrides(
-      baseNews,
-      localOverrides.announcements,
-    );
-    setAnnouncements(
-      [...mergedNews].sort((a, b) => Number(b.isPinned) - Number(a.isPinned)),
-    );
-
-    if (theoryRes.status === 'fulfilled' && Array.isArray(theoryRes.value)) {
-      setTheories(theoryRes.value);
-    }
-
     const pollDocs =
       pollRes.status === 'fulfilled' && Array.isArray(pollRes.value)
         ? pollRes.value
         : [];
-    const basePolls = pollDocs.length > 0 ? pollDocs : SAMPLE_POLLS;
-    setPolls(applyCollectionOverrides(basePolls, localOverrides.polls));
-
     const challengeDocs =
       challengeRes.status === 'fulfilled' && Array.isArray(challengeRes.value)
         ? challengeRes.value
         : [];
-    const baseChallenges =
-      challengeDocs.length > 0 ? challengeDocs : SAMPLE_CHALLENGES;
-    setChallenges(
-      applyCollectionOverrides(baseChallenges, localOverrides.challenges),
-    );
-  }, [authReady, isCreator]);
 
-  useEffect(() => {
-    if (authReady) {
-      void reloadAllData();
+    await Promise.all([
+      applyCatalogueSnapshot(catDocs, allowLocalSessionOverrides),
+      applyCharacterSnapshot(charDocs, allowLocalSessionOverrides),
+      applyArchiveSnapshot(archDocs, allowLocalSessionOverrides),
+      applyAnnouncementSnapshot(newsDocs, allowLocalSessionOverrides),
+      applyPollsSnapshot(pollDocs, allowLocalSessionOverrides),
+      applyChallengesSnapshot(challengeDocs, allowLocalSessionOverrides),
+    ]);
+
+    if (theoryRes.status === 'fulfilled' && Array.isArray(theoryRes.value)) {
+      setTheories(theoryRes.value);
     }
-  }, [authReady, reloadAllData]);
+    setLoading(false);
+  }, [
+    applyAnnouncementSnapshot,
+    applyArchiveSnapshot,
+    applyCatalogueSnapshot,
+    applyChallengesSnapshot,
+    applyCharacterSnapshot,
+    applyPollsSnapshot,
+    authReady,
+    isCloudAdmin,
+    isCreator,
+  ]);
+
+  // Initial load + Real-time cross-device onSnapshot subscriptions
+  useEffect(() => {
+    if (!authReady) return;
+    void reloadAllData();
+
+    const allowLocalSessionOverrides = isCreator && !isCloudAdmin;
+
+    const catQuery = isCloudAdmin
+      ? query(collection(db, 'catalogue'), limit(200))
+      : query(
+          collection(db, 'catalogue'),
+          where('isPublished', '==', true),
+          where('status', 'in', PUBLIC_STATUSES),
+          limit(200),
+        );
+    const charQuery = isCloudAdmin
+      ? query(collection(db, 'characters'), limit(100))
+      : query(
+          collection(db, 'characters'),
+          where('isPublished', '==', true),
+          where('status', 'in', PUBLIC_STATUSES),
+          limit(100),
+        );
+    const archQuery = isCloudAdmin
+      ? query(collection(db, 'archiveFiles'), limit(150))
+      : query(
+          collection(db, 'archiveFiles'),
+          where('isPublished', '==', true),
+          where('status', 'in', PUBLIC_STATUSES),
+          limit(150),
+        );
+    const newsQuery = isCloudAdmin
+      ? query(collection(db, 'announcements'), limit(100))
+      : query(
+          collection(db, 'announcements'),
+          where('isPublished', '==', true),
+          limit(100),
+        );
+    const pollQuery = isCloudAdmin
+      ? query(collection(db, 'polls'), limit(30))
+      : query(collection(db, 'polls'), where('isPublished', '==', true), limit(30));
+    const challengeQuery = isCloudAdmin
+      ? query(collection(db, 'challenges'), limit(40))
+      : query(
+          collection(db, 'challenges'),
+          where('isPublished', '==', true),
+          limit(40),
+        );
+
+    const unsubCat = onSnapshot(
+      catQuery,
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as CatalogueItem);
+        void applyCatalogueSnapshot(docs, allowLocalSessionOverrides);
+        setLoading(false);
+      },
+      () => {
+        // Fallback REST data already populates initial catalogue
+      },
+    );
+
+    const unsubChar = onSnapshot(
+      charQuery,
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as CharacterProfile);
+        void applyCharacterSnapshot(docs, allowLocalSessionOverrides);
+      },
+      () => undefined,
+    );
+
+    const unsubArch = onSnapshot(
+      archQuery,
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as ArchiveFile);
+        void applyArchiveSnapshot(docs, allowLocalSessionOverrides);
+      },
+      () => undefined,
+    );
+
+    const unsubNews = onSnapshot(
+      newsQuery,
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as Announcement);
+        void applyAnnouncementSnapshot(docs, allowLocalSessionOverrides);
+      },
+      () => undefined,
+    );
+
+    const unsubPolls = onSnapshot(
+      pollQuery,
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as ReaderPoll);
+        void applyPollsSnapshot(docs, allowLocalSessionOverrides);
+      },
+      () => undefined,
+    );
+
+    const unsubChallenges = onSnapshot(
+      challengeQuery,
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as MysteryChallenge);
+        void applyChallengesSnapshot(docs, allowLocalSessionOverrides);
+      },
+      () => undefined,
+    );
+
+    const unsubConfig = onSnapshot(
+      doc(db, 'siteConfig', 'universe'),
+      (snap) => {
+        if (snap.exists() && !allowLocalSessionOverrides) {
+          setSiteConfig(snap.data() as SiteConfig);
+        }
+      },
+      () => undefined,
+    );
+
+    return () => {
+      unsubCat();
+      unsubChar();
+      unsubArch();
+      unsubNews();
+      unsubPolls();
+      unsubChallenges();
+      unsubConfig();
+    };
+  }, [
+    applyAnnouncementSnapshot,
+    applyArchiveSnapshot,
+    applyCatalogueSnapshot,
+    applyChallengesSnapshot,
+    applyCharacterSnapshot,
+    applyPollsSnapshot,
+    authReady,
+    isCloudAdmin,
+    isCreator,
+    reloadAllData,
+  ]);
 
   const signInWithGoogle = useCallback(async () => {
     let cred;
@@ -694,38 +894,37 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'memoryverse-umber.vercel.app';
+        const host =
+          typeof window !== 'undefined'
+            ? window.location.hostname
+            : 'memoryverse-umber.vercel.app';
         throw new Error(
           `Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains to enable Cloud Publishing on this domain.`,
         );
       }
       throw err;
     }
+
     const signedUser = cred.user;
-    const isBootstrap =
-      signedUser.emailVerified &&
-      signedUser.email?.toLowerCase() === CREATOR_BOOTSTRAP_EMAIL.toLowerCase();
-    let isAuthorizedAdmin = isBootstrap;
-    if (!isAuthorizedAdmin && signedUser.emailVerified) {
-      try {
-        const snap = await withTimeout(
-          getDoc(doc(db, 'admins', signedUser.uid)),
-          3000,
-        );
-        isAuthorizedAdmin = snap.exists();
-      } catch {
-        isAuthorizedAdmin = false;
-      }
-    }
+    const isAuthorizedAdmin = await resolveCloudAdminStatus(signedUser);
+
     if (isAuthorizedAdmin) {
       localStorage.removeItem('tmt_creator_pass_auth');
       setUser(signedUser);
       setIsCreator(true);
       setAuthReady(true);
     } else if (localStorage.getItem('tmt_creator_pass_auth') === 'true') {
-      // Keep local Creator Studio access active, but report clearly that this account lacks cloud publishing rights
-      throw new Error('This account does not have cloud publishing permission. Sign in with the owner account.');
+      throw new Error(
+        'This account does not have cloud publishing permission. Sign in with the authorized creator account.',
+      );
     } else {
       setUser(signedUser);
       setIsCreator(false);
@@ -757,7 +956,6 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const setCustomCreatorPassword = useCallback((_newPass: string) => {
-    // Password is fixed per owner instruction
     localStorage.removeItem('tmt_custom_creator_pass');
   }, []);
 
@@ -773,7 +971,10 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const fetchItemContent = useCallback(
-    async (item: CatalogueItem): Promise<ContentFetchResult> => {
+    async (
+      item: CatalogueItem,
+      onProgress?: (pct: number) => void,
+    ): Promise<ContentFetchResult> => {
       const canRead =
         isCreator || (item.isPublished && item.status === 'AVAILABLE');
       if (!canRead) {
@@ -785,100 +986,161 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
 
       const resolveContentMedia = async (
         content: CatalogueContent,
-      ): Promise<CatalogueContent> => {
+      ): Promise<{ resolved: CatalogueContent; pdfLoadError?: string }> => {
         const rawPages = Array.isArray(content.pages) ? content.pages : [];
         const resolvedPages = await Promise.all(
           rawPages.map(async (p) => {
             if (p.url?.startsWith('fschunkpage:')) {
               const resolvedUrl = await fetchPageDataUrlFromFirestore(p.url);
-              return { ...p, url: resolvedUrl || p.url };
+              return { ...p, url: resolvedUrl || '' };
+            }
+            if (p.url?.startsWith('/api/media/')) {
+              const alive = await isMediaUrlReachable(p.url);
+              return alive ? p : { ...p, url: '' };
             }
             return p;
           }),
         );
+
         let resolvedPdfUrl = content.pdfUrl || '';
+        let pdfLoadError: string | undefined;
+
         if (resolvedPdfUrl.startsWith('fschunk:')) {
           try {
             resolvedPdfUrl = await fetchPdfBlobUrlFromFirestore(
               item.id,
               content.pdfStoragePath || '',
+              onProgress,
             );
           } catch (chunkErr) {
-            console.warn('Cloud PDF segment assembly failed:', chunkErr);
+            pdfLoadError =
+              chunkErr instanceof Error
+                ? chunkErr.message
+                : 'Cloud PDF segments could not be assembled.';
             resolvedPdfUrl = '';
           }
         } else if (resolvedPdfUrl && resolvedPdfUrl.startsWith('/api/media/')) {
           const pdfAlive = await isMediaUrlReachable(resolvedPdfUrl);
           if (!pdfAlive) {
+            pdfLoadError =
+              'This edition points to a legacy local upload (/api/media/...) that was not synced to Cloud Storage. Please re-upload the full PDF from Creator Studio with Cloud Publishing enabled.';
             resolvedPdfUrl = '';
           }
-        } else if (resolvedPdfUrl.startsWith('blob:') || content.pdfStoragePath?.startsWith('client:')) {
+        } else if (
+          resolvedPdfUrl.startsWith('blob:') ||
+          content.pdfStoragePath?.startsWith('client:')
+        ) {
           resolvedPdfUrl = await resolveStoredPdfUrl(
             resolvedPdfUrl,
             content.pdfStoragePath || '',
           );
+          if (resolvedPdfUrl.startsWith('blob:')) {
+            onProgress?.(100);
+          }
         }
+
         return {
-          ...content,
-          pages: resolvedPages.filter((p) => Boolean(p.url) && !p.url.startsWith('fschunkpage:')),
-          pdfUrl: resolvedPdfUrl,
+          resolved: {
+            ...content,
+            pages: resolvedPages.filter((p) => Boolean(p.url)),
+            pdfUrl: resolvedPdfUrl,
+          },
+          pdfLoadError,
         };
       };
 
       const contentPath = `catalogue/${item.id}/content/pages`;
-      try {
-        // 1. Check local / IndexedDB storage for uploaded chapters/pages
-        const local = await getCatalogueContentLocal(item.id);
-        if (local && (local.pages.length > 0 || local.pdfUrl)) {
-          const resolvedLocal = await resolveContentMedia(local);
-          if (resolvedLocal.pages.length > 0 || resolvedLocal.pdfUrl) {
-            return {
-              locked: false,
-              content: resolvedLocal,
-            };
-          }
-        }
 
-        const snap = await withTimeout(
-          getDoc(doc(db, 'catalogue', item.id, 'content', 'pages')),
-          6000,
-        );
-        if (snap.exists()) {
-          const remote = snap.data() as CatalogueContent;
-          const resolvedRemote = await resolveContentMedia(remote);
-          if (resolvedRemote.pages.length === 0 && !resolvedRemote.pdfUrl) {
-            if (item.id === 'vol-01') {
+      // Check local-only content first ONLY during local passcode session (not Cloud mode)
+      if (isCreator && !isCloudAdmin) {
+        try {
+          const local = await getCatalogueContentLocal(item.id);
+          if (local && (local.pages.length > 0 || local.pdfUrl)) {
+            const { resolved } = await resolveContentMedia(local);
+            if (resolved.pages.length > 0 || resolved.pdfUrl) {
               return {
                 locked: false,
-                content: {
-                  ...SAMPLE_VOL1_CONTENT,
-                  sampleNotice: remote.pdfUrl
-                    ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio with Cloud Publishing enabled.'
-                    : SAMPLE_VOL1_CONTENT.sampleNotice,
-                },
+                content: resolved,
               };
             }
+          }
+        } catch {
+          // Proceed to Firestore
+        }
+      }
+
+      try {
+        let remote: CatalogueContent | null = null;
+        try {
+          const snap = await withTimeout(
+            getDoc(doc(db, 'catalogue', item.id, 'content', 'pages')),
+            6000,
+          );
+          if (snap.exists()) {
+            remote = snap.data() as CatalogueContent;
+          }
+        } catch (sdkErr) {
+          if (
+            sdkErr instanceof Error &&
+            sdkErr.message.toLowerCase().includes('permission') &&
+            !(item.isPublished && item.status === 'AVAILABLE')
+          ) {
+            return {
+              locked: true,
+              message: LOCKED_MEMORY_MESSAGE,
+            };
+          }
+          remote = await firestoreRestGetDoc<CatalogueContent>(contentPath);
+        }
+
+        if (remote) {
+          const { resolved, pdfLoadError } = await resolveContentMedia(remote);
+          if (resolved.pages.length > 0 || resolved.pdfUrl) {
             return {
               locked: false,
+              content: resolved,
+              pdfLoadError,
+            };
+          }
+
+          if (pdfLoadError) {
+            return {
+              locked: false,
+              pdfLoadError,
               content: {
-                ...resolvedRemote,
-                sampleNotice: remote.pdfUrl
-                  ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio with Cloud Publishing enabled.'
-                  : remote.sampleNotice || 'No pages have been uploaded to this edition yet.',
+                ...resolved,
+                sampleNotice: pdfLoadError,
               },
             };
           }
+
+          if (item.id === 'vol-01' && !item.hasPdf) {
+            return {
+              locked: false,
+              content: SAMPLE_VOL1_CONTENT,
+            };
+          }
+
           return {
             locked: false,
-            content: resolvedRemote,
+            content: {
+              ...resolved,
+              sampleNotice:
+                remote.sampleNotice ||
+                (item.hasPdf
+                  ? 'Full PDF file is missing or incomplete in Cloud. Re-upload it from Creator Studio with Cloud Publishing enabled.'
+                  : 'No pages have been uploaded to this edition yet.'),
+            },
           };
         }
-        if (item.id === 'vol-01') {
+
+        if (item.id === 'vol-01' && !item.hasPdf) {
           return {
             locked: false,
             content: SAMPLE_VOL1_CONTENT,
           };
         }
+
         return {
           locked: false,
           content: {
@@ -886,30 +1148,15 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
             pages: [],
             pdfUrl: '',
             pdfStoragePath: '',
-            sampleNotice:
-              item.isSample
+            sampleNotice: item.hasPdf
+              ? 'The PDF reference is set, but the PDF content record has not finished syncing to Cloud yet. Please upload it in Creator Studio.'
+              : item.isSample
                 ? 'Sample placeholder entry. No manga pages have been uploaded to this volume yet.'
                 : 'No pages have been uploaded to this edition yet.',
             updatedBy: item.createdBy,
           },
         };
       } catch (error) {
-        // Fallback: check local storage if Firestore errored or permissions denied
-        try {
-          const local = await getCatalogueContentLocal(item.id);
-          if (local && (local.pages.length > 0 || local.pdfUrl)) {
-            const resolvedLocal = await resolveContentMedia(local);
-            if (resolvedLocal.pages.length > 0 || resolvedLocal.pdfUrl) {
-              return {
-                locked: false,
-                content: resolvedLocal,
-              };
-            }
-          }
-        } catch {
-          // ignore
-        }
-
         if (
           error instanceof Error &&
           error.message.toLowerCase().includes('permission')
@@ -919,38 +1166,27 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
             message: LOCKED_MEMORY_MESSAGE,
           };
         }
-        if (!isCreator) {
-          const restContent = await firestoreRestGetDoc<CatalogueContent>(
-            contentPath,
-          );
-          if (restContent) {
-            const resolvedRest = await resolveContentMedia(restContent);
-            if (resolvedRest.pages.length > 0 || resolvedRest.pdfUrl) {
+
+        // Offline fallback: check local cache only if remote failed completely
+        try {
+          const local = await getCatalogueContentLocal(item.id);
+          if (local && (local.pages.length > 0 || local.pdfUrl)) {
+            const { resolved } = await resolveContentMedia(local);
+            if (resolved.pages.length > 0 || resolved.pdfUrl) {
               return {
                 locked: false,
-                content: resolvedRest,
-              };
-            }
-            if (item.id === 'vol-01') {
-              return {
-                locked: false,
-                content: {
-                  ...SAMPLE_VOL1_CONTENT,
-                  sampleNotice: restContent.pdfUrl
-                    ? 'The previously uploaded PDF is not available on this host. Re-upload it from Creator Studio with Cloud Publishing enabled.'
-                    : SAMPLE_VOL1_CONTENT.sampleNotice,
-                },
+                content: resolved,
               };
             }
           }
-          if (item.id === 'vol-01') {
-            return { locked: false, content: SAMPLE_VOL1_CONTENT };
-          }
+        } catch {
+          // ignore
         }
+
         handleFirestoreError(error, OperationType.GET, contentPath);
       }
     },
-    [isCreator],
+    [isCloudAdmin, isCreator],
   );
 
   const seedCanonicalCatalogueToFirestore = useCallback(async () => {
@@ -962,7 +1198,6 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
     const canonical = buildCanonicalCatalogue(uid);
     const now = serverTimestamp();
 
-    // Write in chunks of 40 operations (Firestore batch max is 500)
     const chunks: CatalogueItem[][] = [];
     for (let i = 0; i < canonical.length; i += 40) {
       chunks.push(canonical.slice(i, i + 40));
@@ -982,7 +1217,6 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         await batch.commit();
       }
 
-      // Sample Vol 1 content + Characters + Archive + Announcements + Polls + Challenges + SiteConfig
       const metaBatch = writeBatch(db);
 
       metaBatch.set(doc(db, 'catalogue', 'vol-01', 'content', 'pages'), {
@@ -1044,7 +1278,6 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
 
       await metaBatch.commit();
 
-      // Ensure creator bootstrap admin record exists if creator wants it visible
       if (user.email) {
         await setDoc(doc(db, 'admins', uid), {
           uid,
@@ -1060,10 +1293,6 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       handleFirestoreError(error, OperationType.WRITE, 'catalogue');
     }
   }, [isCreator, reloadAllData, user]);
-
-  const isCloudAdmin = Boolean(
-    user && isCreator && user.uid !== 'creator-daksh-bootstrap',
-  );
 
   const value = useMemo<UniverseContextValue>(
     () => ({

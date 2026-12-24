@@ -38,6 +38,8 @@ export interface CatalogueItem {
   scheduledAt?: string;
   pageCount: number;
   hasPdf: boolean;
+  authorName?: string;
+  uploadedAt?: string;
   createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;

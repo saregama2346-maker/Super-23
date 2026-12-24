@@ -22,6 +22,8 @@
         "scheduledAt": { "type": "string", "maxLength": 40 },
         "pageCount": { "type": "number" },
         "hasPdf": { "type": "boolean" },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "uploadedAt": { "type": "string", "maxLength": 64 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

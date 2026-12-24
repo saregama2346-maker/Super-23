@@ -12,6 +12,12 @@
     background-color: #0E0E10;
     color: #F4F1EA;
     scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  button, a, select, input, textarea {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3, .font-editorial {
@@ -132,16 +138,21 @@
 
 /* 3D Aura-Farming Book Stage */
 .tmt-book-stage {
+  -webkit-perspective: 1600px;
   perspective: 1600px;
+  -webkit-transform-style: preserve-3d;
   transform-style: preserve-3d;
 }
 
 .tmt-book-wrapper {
+  -webkit-transform-style: preserve-3d;
   transform-style: preserve-3d;
 }
 
 .tmt-book-cover {
   transform-origin: left center;
+  -webkit-transform-origin: left center;
+  -webkit-transform-style: preserve-3d;
   transform-style: preserve-3d;
   animation: tmtBookCoverOpen 1.35s cubic-bezier(0.22, 1, 0.36, 1) 0.5s forwards;
 }
@@ -158,8 +169,11 @@
 
 .tmt-book-page {
   transform-origin: left center;
+  -webkit-transform-origin: left center;
+  -webkit-transform-style: preserve-3d;
   transform-style: preserve-3d;
   backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .tmt-book-page-1 {

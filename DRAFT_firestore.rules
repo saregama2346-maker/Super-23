@@ -53,7 +53,8 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'id', 'category', 'number', 'arcNumber', 'arcTitle', 'title', 'subtitle',
         'description', 'status', 'isPublished', 'isSample', 'coverUrl', 'coverStoragePath',
-        'releaseDate', 'scheduledAt', 'pageCount', 'hasPdf', 'createdBy', 'createdAt', 'updatedAt'
+        'releaseDate', 'scheduledAt', 'pageCount', 'hasPdf', 'authorName', 'uploadedAt',
+        'createdBy', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
       && data.category is string && data.category in ['volume', 'spinoff', 'oneshot', 'ova', 'archive']
@@ -72,6 +73,8 @@ service cloud.firestore {
       && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 40))
       && data.pageCount is number && data.pageCount >= 0 && data.pageCount <= 500
       && data.hasPdf is bool
+      && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 120))
+      && (!('uploadedAt' in data) || (data.uploadedAt is string && data.uploadedAt.size() <= 64))
       && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -323,7 +326,8 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'category', 'number', 'arcNumber', 'arcTitle', 'title', 'subtitle',
           'description', 'status', 'isPublished', 'isSample', 'coverUrl',
-          'coverStoragePath', 'releaseDate', 'scheduledAt', 'pageCount', 'hasPdf', 'updatedAt'
+          'coverStoragePath', 'releaseDate', 'scheduledAt', 'pageCount', 'hasPdf',
+          'authorName', 'uploadedAt', 'updatedAt'
         ]);
 
       allow delete: if isAdmin() && isValidId(itemId);

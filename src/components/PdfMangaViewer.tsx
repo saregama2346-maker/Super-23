@@ -145,6 +145,8 @@ interface PdfPageCanvasProps {
   lazy?: boolean;
 }
 
+const MAX_CANVAS_PIXELS = 3_600_000;
+
 const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   pdfDoc,
   pageNumber,
@@ -157,6 +159,8 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   const [shouldRender, setShouldRender] = useState(!lazy);
   const [aspectRatio, setAspectRatio] = useState<number>(1.414);
   const [rendering, setRendering] = useState(true);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     if (!lazy) {
@@ -181,21 +185,36 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     if (!shouldRender) return;
     let cancelled = false;
     let activeRenderTask: pdfjsLib.RenderTask | null = null;
+    let loadedPage: pdfjsLib.PDFPageProxy | null = null;
 
     async function render() {
       setRendering(true);
+      setPageError(null);
       try {
         const page = await pdfDoc.getPage(pageNumber);
+        loadedPage = page;
         if (cancelled) return;
 
         const baseViewport = page.getViewport({ scale: 1 });
-        setAspectRatio(baseViewport.height / baseViewport.width);
+        const ratio = baseViewport.height / Math.max(1, baseViewport.width);
+        setAspectRatio(ratio);
 
-        const targetDisplayWidth = Math.min(880, (window.innerWidth - 32) * (zoom / 100));
-        const desiredWidth = Math.max(320, (880 * zoom) / 100);
-        const cssWidth = Math.max(desiredWidth, targetDisplayWidth);
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const scale = (cssWidth * dpr) / baseViewport.width;
+        const measuredWidth =
+          containerRef.current?.clientWidth ||
+          Math.max(260, Math.min(880, window.innerWidth - 32));
+        const baseCssWidth = Math.max(240, Math.min(880, measuredWidth));
+        const cssWidth = baseCssWidth * (zoom / 100);
+
+        let dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const estimatedPixels = cssWidth * dpr * (cssWidth * dpr * ratio);
+        if (estimatedPixels > MAX_CANVAS_PIXELS) {
+          dpr = Math.max(
+            0.75,
+            Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, cssWidth * cssWidth * ratio)),
+          );
+        }
+
+        const scale = (cssWidth * dpr) / Math.max(1, baseViewport.width);
         const viewport = page.getViewport({ scale });
 
         const canvas = canvasRef.current;
@@ -203,8 +222,8 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
 
         activeRenderTask = page.render({
           canvasContext: ctx,
@@ -221,7 +240,15 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         ) {
           return;
         }
+        if (!cancelled) {
+          setPageError('Could not render this page cleanly.');
+        }
       } finally {
+        try {
+          loadedPage?.cleanup();
+        } catch {
+          // Ignore cleanup errors
+        }
         if (!cancelled) setRendering(false);
       }
     }
@@ -234,14 +261,15 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         activeRenderTask.cancel();
       }
     };
-  }, [pageNumber, pdfDoc, shouldRender, zoom]);
+  }, [pageNumber, pdfDoc, retryCount, shouldRender, zoom]);
 
   return (
     <div
       ref={containerRef}
       aria-label={alt}
       style={{
-        minHeight: rendering ? `${Math.round(420 * aspectRatio)}px` : undefined,
+        minHeight:
+          rendering || pageError ? `${Math.round(320 * aspectRatio)}px` : undefined,
       }}
       className="w-full relative bg-[#161619]"
     >
@@ -249,6 +277,20 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       {rendering && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#161619]/70 text-xs font-mono text-[#A8A29E]">
           Rendering page {String(pageNumber).padStart(2, '0')}...
+        </div>
+      )}
+      {!rendering && pageError && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#161619]/90 p-4 text-center">
+          <p className="text-xs font-mono text-[#A8A29E]">
+            Page {String(pageNumber).padStart(2, '0')}: {pageError}
+          </p>
+          <button
+            type="button"
+            onClick={() => setRetryCount((c) => c + 1)}
+            className="px-3 py-1.5 border border-[#B91C1C] text-xs font-mono text-[#F4F1EA] hover:bg-[#B91C1C] cursor-pointer"
+          >
+            Retry Page
+          </button>
         </div>
       )}
     </div>
@@ -296,6 +338,10 @@ export const PdfMangaViewer: React.FC<PdfMangaViewerProps> = ({
         );
         if (controller.signal.aborted) return;
 
+        if (!bytes || bytes.length === 0) {
+          throw new Error('The PDF file appears empty or incomplete.');
+        }
+
         const blob = new Blob([new Uint8Array(bytes)], {
           type: 'application/pdf',
         });
@@ -310,7 +356,12 @@ export const PdfMangaViewer: React.FC<PdfMangaViewerProps> = ({
         }
         setPdfDoc(loadedDoc);
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
         setLoadError(
           err instanceof Error ? err.message : 'Unable to load PDF edition.',
         );
@@ -464,12 +515,12 @@ export const PdfMangaViewer: React.FC<PdfMangaViewerProps> = ({
       </div>
 
       {layoutMode === 'vertical' ? (
-        <div className="flex flex-col items-center space-y-6">
+        <div className="w-full overflow-x-auto flex flex-col items-center space-y-6">
           {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
             <div
               key={pageNum}
               style={{ width: `${Math.min(100, zoom)}%`, maxWidth: '880px' }}
-              className="border border-[#F4F1EA]/10 bg-[#161619]"
+              className="w-full border border-[#F4F1EA]/10 bg-[#161619]"
             >
               <PdfPageCanvas
                 pdfDoc={pdfDoc}
@@ -497,10 +548,10 @@ export const PdfMangaViewer: React.FC<PdfMangaViewerProps> = ({
                 goToPrevPage();
               }
             }}
-            className="relative flex justify-center select-none"
+            className="relative w-full overflow-x-auto flex justify-center select-none"
           >
             <div
-              style={{ width: `${zoom}%`, maxWidth: '880px' }}
+              style={{ width: `${zoom}%`, maxWidth: '880px', minWidth: '280px' }}
               className="relative border border-[#F4F1EA]/15 bg-[#161619]"
             >
               <PdfPageCanvas

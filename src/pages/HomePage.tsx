@@ -267,6 +267,12 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                       >
                         {featuredVolume.status}
                       </span>
+                      {featuredVolume.authorName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>By {featuredVolume.authorName}</span>
+                        </>
+                      )}
                       {featuredVolume.isSample && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -344,9 +350,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                         {item.description}
                       </p>
                     </div>
-                    <div className="text-xs font-mono text-[#A8A29E] pt-3 border-t border-[#F4F1EA]/10 flex items-center justify-between">
-                      <span>{item.releaseDate || 'TBA'}</span>
-                      <span>{item.isSample ? 'Sample' : 'Official'}</span>
+                    <div className="text-xs font-mono text-[#A8A29E] pt-3 border-t border-[#F4F1EA]/10 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {item.authorName || item.releaseDate || 'TBA'}
+                      </span>
+                      <span className="shrink-0">{item.isSample ? 'Sample' : 'Official'}</span>
                     </div>
                   </button>
                 ))}
@@ -496,6 +504,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                     <img
                       src={char.imageUrl}
                       alt={char.name}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
                       className="w-16 h-20 object-cover object-top border border-[#F4F1EA]/12 shrink-0 bg-[#0E0E10]"
                     />
                   )}

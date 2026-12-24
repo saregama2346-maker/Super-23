@@ -558,7 +558,7 @@ export const AuraChronicleScene: React.FC<AuraChronicleSceneProps> = ({
     };
     window.addEventListener('resize', onResize);
 
-    const clock = new THREE.Clock();
+    let lastFrameMs = performance.now();
     let elapsed = 0;
     let frameId = 0;
     let disposed = false;
@@ -586,7 +586,9 @@ export const AuraChronicleScene: React.FC<AuraChronicleSceneProps> = ({
 
     function tick() {
       if (disposed) return;
-      const delta = Math.min(clock.getDelta(), 0.08);
+      const nowMs = performance.now();
+      const delta = Math.min(Math.max(0.001, (nowMs - lastFrameMs) / 1000), 0.08);
+      lastFrameMs = nowMs;
       elapsed += delta;
 
       const targetPower = surgingRef.current ? 2.8 : 1.0;

@@ -163,6 +163,7 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
                 <img
                   src={coverUrl}
                   alt={title}
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -231,13 +232,15 @@ export const BookOpenTransition: React.FC<BookOpenTransitionProps> = ({
         </h2>
         <p className="text-xs text-[#A8A29E] font-mono">{title}</p>
 
-        <button
-          type="button"
-          onClick={onComplete}
-          className="mt-4 inline-flex items-center px-5 py-2 text-[11px] font-mono uppercase tracking-widest text-[#F4F1EA] bg-[#0B0B10]/90 hover:bg-[#B91C1C] border border-[#F4F1EA]/20 hover:border-[#FF2E63] transition-all cursor-pointer"
-        >
-          Open Now
-        </button>
+        {!exiting && (
+          <button
+            type="button"
+            onClick={onComplete}
+            className="mt-4 inline-flex items-center px-5 py-2 text-[11px] font-mono uppercase tracking-widest text-[#F4F1EA] bg-[#0B0B10]/90 hover:bg-[#B91C1C] border border-[#F4F1EA]/20 hover:border-[#FF2E63] transition-all cursor-pointer"
+          >
+            Open Now
+          </button>
+        )}
       </div>
     </div>
   );

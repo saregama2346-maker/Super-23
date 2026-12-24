@@ -43,6 +43,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
       return (
         item.title.toLowerCase().includes(q) ||
         item.arcTitle.toLowerCase().includes(q) ||
+        (item.authorName || '').toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||
         String(item.number).includes(q)
       );
@@ -59,10 +60,12 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     })).filter((group) => group.items.length > 0);
   }, [categoryFilter, filteredItems]);
 
-  const companionItems = useMemo(
-    () => filteredItems.filter((item) => item.category !== 'volume'),
-    [filteredItems],
-  );
+  const companionItems = useMemo(() => {
+    const mainArcNumbers = new Set(MAIN_ARCS.map((a) => a.arcNumber));
+    return filteredItems.filter(
+      (item) => item.category !== 'volume' || !mainArcNumbers.has(item.arcNumber),
+    );
+  }, [filteredItems]);
 
   const categoryTabs: { id: CategoryFilter; label: string }[] = [
     { id: 'all', label: 'All Works' },
@@ -265,6 +268,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                           <h3 className="font-editorial text-lg font-semibold text-[#F4F1EA] group-hover:text-[#B91C1C] transition-colors leading-snug">
                             {item.title}
                           </h3>
+                          {item.authorName && (
+                            <p className="text-[11px] font-mono text-[#A8A29E] truncate">
+                              By {item.authorName}
+                            </p>
+                          )}
                         </div>
 
                         <div className="pt-2 border-t border-[#F4F1EA]/10 flex items-center justify-between text-[11px] font-mono text-[#A8A29E]">
@@ -343,6 +351,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                           <h3 className="font-editorial text-xl font-semibold text-[#F4F1EA] group-hover:text-[#B91C1C] transition-colors">
                             {item.title}
                           </h3>
+                          {item.authorName && (
+                            <p className="text-[11px] font-mono text-[#A8A29E] truncate">
+                              By {item.authorName}
+                            </p>
+                          )}
                           <p className="text-xs text-[#A8A29E] line-clamp-3 leading-relaxed">
                             {item.description}
                           </p>

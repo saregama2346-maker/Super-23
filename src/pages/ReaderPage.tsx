@@ -18,6 +18,7 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  RefreshCw,
   Star,
   ZoomIn,
   ZoomOut,
@@ -49,17 +50,23 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
   itemId,
   onNavigate,
 }) => {
-  const { catalogue, isCreator, user, fetchItemContent } = useUniverse();
+  const { catalogue, isCreator, user, signInWithGoogle, fetchItemContent } = useUniverse();
 
   const item =
     catalogue.find((c) => c.id === itemId) ||
     catalogue.find((c) => c.id === 'vol-01') ||
     catalogue[0];
 
+  const itemRef = useRef(item);
+  itemRef.current = item;
+
   const [loadingContent, setLoadingContent] = useState(true);
+  const [loadingProgress, setLoadingProgress] = useState<number | undefined>(undefined);
   const [showBookOpening, setShowBookOpening] = useState(true);
   const [lockedMessage, setLockedMessage] = useState<string | null>(null);
+  const [pdfLoadError, setPdfLoadError] = useState<string | null>(null);
   const [content, setContent] = useState<CatalogueContent | null>(null);
+  const [contentReloadNonce, setContentReloadNonce] = useState(0);
 
   useEffect(() => {
     setShowBookOpening(true);
@@ -120,7 +127,8 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
 
     try {
       const res = await fetch(`/api/metrics/public/${encodeURIComponent(targetId)}`);
-      if (res.ok) {
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && ct.includes('application/json')) {
         const data = (await res.json()) as EditionMetricSummary & {
           recentRatings?: Array<{
             id: string;
@@ -193,24 +201,37 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
     });
   }, []);
 
+  const targetItemId = item?.id || '';
+  const targetStatus = item?.status || '';
+  const targetIsPublished = Boolean(item?.isPublished);
+  const targetHasPdf = Boolean(item?.hasPdf);
+  const targetPageCount = item?.pageCount || 0;
+  const userUid = user?.uid || '';
+
   useEffect(() => {
     let active = true;
     async function load() {
-      if (!item) {
+      const activeItem = itemRef.current;
+      if (!activeItem || !targetItemId) {
         setLoadingContent(false);
         return;
       }
       setLoadingContent(true);
+      setLoadingProgress(undefined);
       setLockedMessage(null);
+      setPdfLoadError(null);
       setPageIndex(0);
 
       try {
-        const res = await fetchItemContent(item);
+        const res = await fetchItemContent(activeItem, (pct) => {
+          if (active) setLoadingProgress(pct);
+        });
         if (!active) return;
         if (res.locked) {
           setLockedMessage(res.message || LOCKED_MEMORY_MESSAGE);
           setContent(null);
         } else {
+          setPdfLoadError(res.pdfLoadError || null);
           let loadedContent = res.content || null;
           if (loadedContent && isCreator && user) {
             const vaultPaths = [
@@ -220,27 +241,30 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
             if (vaultPaths.length > 0) {
               try {
                 const token = await user.getIdToken();
-                const signRes = await fetch('/api/vault-sign', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${token}`,
-                  },
-                  body: JSON.stringify({ paths: vaultPaths }),
-                });
-                if (signRes.ok) {
-                  const signData = (await signRes.json()) as {
-                    signed?: Record<string, string>;
-                  };
-                  const signed = signData.signed || {};
-                  loadedContent = {
-                    ...loadedContent,
-                    pages: loadedContent.pages.map((p) => ({
-                      ...p,
-                      url: signed[p.url] || p.url,
-                    })),
-                    pdfUrl: signed[loadedContent.pdfUrl] || loadedContent.pdfUrl,
-                  };
+                if (token) {
+                  const signRes = await fetch('/api/vault-sign', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ paths: vaultPaths }),
+                  });
+                  const signCt = (signRes.headers.get('content-type') || '').toLowerCase();
+                  if (signRes.ok && signCt.includes('application/json')) {
+                    const signData = (await signRes.json()) as {
+                      signed?: Record<string, string>;
+                    };
+                    const signed = signData.signed || {};
+                    loadedContent = {
+                      ...loadedContent,
+                      pages: loadedContent.pages.map((p) => ({
+                        ...p,
+                        url: signed[p.url] || p.url,
+                      })),
+                      pdfUrl: signed[loadedContent.pdfUrl] || loadedContent.pdfUrl,
+                    };
+                  }
                 }
               } catch {
                 // Keep original paths if signing call fails
@@ -259,17 +283,17 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
             setViewMode('rtl-single');
           }
 
-          // Track public watch/view once per session per edition
+          // Track public watch/view once per session per edition (silent if no Express server)
           if (!isCreator) {
             try {
-              const seenKey = `tmt_viewed_${item.id}`;
+              const seenKey = `tmt_viewed_${activeItem.id}`;
               if (!sessionStorage.getItem(seenKey)) {
                 sessionStorage.setItem(seenKey, '1');
                 await fetch('/api/metrics/view', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
-                    itemId: item.id,
+                    itemId: activeItem.id,
                     viewerKey: getDeviceReaderId(),
                   }),
                 });
@@ -278,7 +302,7 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
               // Ignore telemetry failure
             }
           }
-          void loadItemMetrics(item.id);
+          void loadItemMetrics(activeItem.id);
         }
       } catch (err) {
         if (!active) return;
@@ -293,7 +317,21 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
     return () => {
       active = false;
     };
-  }, [fetchItemContent, getDeviceReaderId, isCreator, item, loadItemMetrics, user]);
+    // Depend on primitive identity/state fields rather than mutable `item` reference from onSnapshot
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    targetItemId,
+    targetStatus,
+    targetIsPublished,
+    targetHasPdf,
+    targetPageCount,
+    isCreator,
+    userUid,
+    contentReloadNonce,
+    fetchItemContent,
+    getDeviceReaderId,
+    loadItemMetrics,
+  ]);
 
   const handleSubmitRating = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -309,35 +347,53 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
     const voterKey = user?.uid || getDeviceReaderId();
 
     try {
-      const res = await fetch('/api/metrics/rate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          itemId: item.id,
-          rating: selectedStars,
-          reviewerName: cleanName,
-          comment: cleanComment,
-          voterKey,
-        }),
-      });
+      let savedToFirestore = false;
+      let savedToServer = false;
 
-      if (!res.ok) {
-        throw new Error('Could not save your rating.');
+      if (user && user.emailVerified && !user.uid.startsWith('creator-daksh')) {
+        try {
+          const ratingDocId = `${item.id}_${user.uid}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+          await setDoc(doc(db, 'editionRatings', ratingDocId), {
+            id: ratingDocId,
+            itemId: item.id,
+            userId: user.uid,
+            authorName: cleanName.slice(0, 80),
+            rating: selectedStars,
+            comment: cleanComment,
+            isPublished: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          savedToFirestore = true;
+        } catch {
+          // Fall back to Express endpoint if available
+        }
       }
 
-      if (user && user.emailVerified) {
-        const ratingDocId = `${item.id}_${user.uid}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-        await setDoc(doc(db, 'editionRatings', ratingDocId), {
-          id: ratingDocId,
-          itemId: item.id,
-          userId: user.uid,
-          authorName: cleanName.slice(0, 80),
-          rating: selectedStars,
-          comment: cleanComment,
-          isPublished: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }).catch(() => undefined);
+      try {
+        const res = await fetch('/api/metrics/rate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: item.id,
+            rating: selectedStars,
+            reviewerName: cleanName,
+            comment: cleanComment,
+            voterKey,
+          }),
+        });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && ct.includes('application/json')) {
+          savedToServer = true;
+        }
+      } catch {
+        // Express backend optional on static Vercel deploys
+      }
+
+      if (!savedToFirestore && !savedToServer) {
+        throw new Error(
+          'Sign in with Google to submit a verified rating across devices.',
+        );
       }
 
       setRatingComment('');
@@ -364,19 +420,60 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
-    if (!document.fullscreenElement && readerContainerRef.current) {
-      await readerContainerRef.current.requestFullscreen();
-    } else if (document.fullscreenElement) {
-      await document.exitFullscreen();
+    const el = readerContainerRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+
+    const nativeFsEl = document.fullscreenElement || doc.webkitFullscreenElement;
+    if (!nativeFsEl && el && !isFullscreen) {
+      if (typeof el.requestFullscreen === 'function') {
+        try {
+          await el.requestFullscreen();
+          return;
+        } catch {
+          // Fall back to viewport-fill mode on iOS Safari / strict iframes
+        }
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        try {
+          await el.webkitRequestFullscreen();
+          return;
+        } catch {
+          // Fall back to viewport-fill mode
+        }
+      }
+      setIsFullscreen(true);
+      return;
     }
-  }, []);
+
+    if (nativeFsEl) {
+      try {
+        if (typeof document.exitFullscreen === 'function') {
+          await document.exitFullscreen();
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          await doc.webkitExitFullscreen();
+        }
+      } catch {
+        // Ignore exit error
+      }
+    }
+    setIsFullscreen(false);
+  }, [isFullscreen]);
 
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
   }, []);
 
   // Right-to-Left keyboard navigation: ArrowLeft advances forward, ArrowRight returns
@@ -403,11 +500,13 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         void toggleFullscreen();
+      } else if (e.key === 'Escape' && isFullscreen && !document.fullscreenElement) {
+        setIsFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goToNextPage, goToPrevPage, toggleFullscreen]);
+  }, [goToNextPage, goToPrevPage, isFullscreen, toggleFullscreen]);
 
   if (!item) {
     return (
@@ -429,7 +528,11 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
   return (
     <div
       ref={readerContainerRef}
-      className="min-h-[calc(100vh-4rem)] bg-[#0A0A0C] text-[#F4F1EA] flex flex-col"
+      className={`${
+        isFullscreen && !document.fullscreenElement
+          ? 'fixed inset-0 z-[70] overflow-y-auto'
+          : 'min-h-[calc(100vh-4rem)]'
+      } bg-[#0A0A0C] text-[#F4F1EA] flex flex-col`}
     >
       {/* Reader Control Bar */}
       <div className="border-b border-[#F4F1EA]/10 bg-[#121215] px-4 sm:px-6 py-3">
@@ -447,7 +550,10 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
             <div className="flex flex-wrap items-center gap-3">
               <div>
                 <p className="text-xs font-mono text-[#A8A29E] tabular-nums">
-                  {item.arcTitle} · {item.status}
+                  {item.arcTitle}
+                  {item.authorName ? ` · By ${item.authorName}` : ''}
+                  {' · '}
+                  {item.status}
                   {item.isSample ? ' · Sample' : ''}
                   {' · '}
                   {metricsSummary.views} {metricsSummary.views === 1 ? 'watch' : 'watches'}
@@ -598,6 +704,7 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
           <MemoryLoadingScreen
             title="NEW MEMORY LOADING"
             subtitle={`Opening ${item.title}`}
+            progress={loadingProgress}
             className="w-full max-w-2xl min-h-[420px]"
           />
         ) : lockedMessage ? (
@@ -647,6 +754,31 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
           </div>
         ) : content ? (
           <div className="w-full max-w-[1100px] space-y-6">
+            {pdfLoadError && (
+              <div className="border border-[#B91C1C]/50 bg-[#161619] px-5 py-4 text-xs text-[#F4F1EA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <span className="text-[#A8A29E] leading-relaxed">{pdfLoadError}</span>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setContentReloadNonce((n) => n + 1)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#B91C1C] hover:bg-[#991B1B] text-[#F4F1EA] text-[11px] font-medium uppercase tracking-wider cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <span>Retry Loading PDF</span>
+                  </button>
+                  {isCreator && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/creator/dashboard?tab=upload')}
+                      className="px-3 py-1.5 border border-[#F4F1EA]/25 hover:border-[#F4F1EA]/60 text-[#F4F1EA] text-[11px] font-medium uppercase tracking-wider cursor-pointer"
+                    >
+                      Upload PDF in Studio
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {content.sampleNotice && (
               <div className="border border-[#F4F1EA]/15 bg-[#161619] px-5 py-3 text-xs text-[#A8A29E] text-center">
                 {content.sampleNotice}
@@ -911,7 +1043,18 @@ export const ReaderPage: React.FC<ReaderPageProps> = ({
                 </div>
 
                 {ratingStatus && (
-                  <p className="text-xs text-[#F4F1EA]">{ratingStatus}</p>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-[#F4F1EA]">
+                    <span>{ratingStatus}</span>
+                    {!user && (
+                      <button
+                        type="button"
+                        onClick={() => void signInWithGoogle()}
+                        className="underline text-[#B91C1C] hover:text-[#F4F1EA] cursor-pointer"
+                      >
+                        Sign in with Google
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 <button

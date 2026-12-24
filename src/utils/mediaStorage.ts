@@ -608,3 +608,37 @@ export function applyCollectionOverrides<T extends { id: string }>(
   }
   return Array.from(map.values());
 }
+
+export async function clearCollectionOverrideRecord(
+  col: CollectionKey,
+  id: string,
+): Promise<void> {
+  const state = await loadCollectionOverrides<{ id: string }>(col);
+  if (!(id in state.upserts) && !state.deletedIds.includes(id)) return;
+  delete state.upserts[id];
+  state.deletedIds = state.deletedIds.filter((d) => d !== id);
+  await writeRecord(`col_${col}`, state);
+}
+
+export async function clearCatalogueContentLocal(itemId: string): Promise<void> {
+  inMemoryContent.delete(itemId);
+  try {
+    localStorage.removeItem(`tmt_content_${itemId}`);
+  } catch {
+    // ignore
+  }
+  const db = await getDB();
+  if (db) {
+    try {
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(STORE_CONTENT, 'readwrite');
+        tx.objectStore(STORE_CONTENT).delete(itemId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {
+      // ignore
+    }
+  }
+}
+
