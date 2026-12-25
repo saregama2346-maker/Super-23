@@ -1,5 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  setPersistence,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -16,12 +22,20 @@ export const db = initializeFirestore(
   firebaseConfig.firestoreDatabaseId,
 );
 export const auth = getAuth(app);
+export const authPersistenceReady = setPersistence(
+  auth,
+  browserLocalPersistence,
+).catch(() =>
+  setPersistence(auth, indexedDBLocalPersistence).catch(() => undefined),
+);
 export const storage = getStorage(app);
 storage.maxUploadRetryTime = 5000;
 storage.maxOperationRetryTime = 5000;
-export const googleProvider = new GoogleAuthProvider();
-
 export const CREATOR_BOOTSTRAP_EMAIL = 'dakshsharma5b@gmail.com';
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({
+  login_hint: CREATOR_BOOTSTRAP_EMAIL,
+});
 export { firebaseConfig };
 
 export enum OperationType {

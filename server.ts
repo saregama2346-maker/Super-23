@@ -24,6 +24,7 @@ const ALLOWED_IMAGE_MIMES = new Set([
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_PDF_BYTES = 80 * 1024 * 1024;
+const MAX_VAULT_BYTES = 1024 * 1024 * 1024; // 1 GB max built-in storage vault
 
 // Ephemeral process secret or configured env secret for short-lived vault media signatures
 const VAULT_HMAC_SECRET =
@@ -170,6 +171,123 @@ function summarizeItemMetrics(store: ReaderMetricsStore, itemId: string) {
     lastViewedAt: viewStats?.lastViewedAt || '',
     ratingCount,
     averageRating,
+  };
+}
+
+interface VaultFileEntry {
+  url: string;
+  storagePath: string;
+  visibility: 'published' | 'covers' | 'vault';
+  itemId: string;
+  targetType: 'pdf' | 'page' | 'cover';
+  fileName: string;
+  sizeBytes: number;
+  updatedAtMs: number;
+}
+
+interface VaultStorageSummary {
+  usedBytes: number;
+  maxBytes: number;
+  remainingBytes: number;
+  usagePercent: number;
+  limitCrossed: boolean;
+  fileCount: number;
+  breakdown: {
+    pdfBytes: number;
+    pageBytes: number;
+    coverBytes: number;
+  };
+  maxPdfBytes: number;
+  maxImageBytes: number;
+  files: VaultFileEntry[];
+}
+
+function scanUploadsVault(): VaultStorageSummary {
+  let usedBytes = 0;
+  let pdfBytes = 0;
+  let pageBytes = 0;
+  let coverBytes = 0;
+  const files: VaultFileEntry[] = [];
+
+  for (const visibility of ['published', 'covers', 'vault'] as const) {
+    const visDir = path.join(UPLOADS_ROOT, visibility);
+    if (!fs.existsSync(visDir)) continue;
+    let itemEntries: string[] = [];
+    try {
+      itemEntries = fs.readdirSync(visDir);
+    } catch {
+      continue;
+    }
+    for (const itemId of itemEntries) {
+      if (!VALID_SEGMENT.test(itemId)) continue;
+      const itemDir = path.join(visDir, itemId);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(itemDir);
+      } catch {
+        continue;
+      }
+      if (!stat.isDirectory()) continue;
+
+      for (const targetType of ['pdf', 'page', 'cover'] as const) {
+        const subDir = path.join(itemDir, targetType);
+        if (!fs.existsSync(subDir)) continue;
+        let fileEntries: string[] = [];
+        try {
+          fileEntries = fs.readdirSync(subDir);
+        } catch {
+          continue;
+        }
+        for (const fileName of fileEntries) {
+          if (!VALID_FILENAME.test(fileName) || fileName.includes('..')) continue;
+          const fullPath = path.join(subDir, fileName);
+          let fileStat: fs.Stats;
+          try {
+            fileStat = fs.statSync(fullPath);
+          } catch {
+            continue;
+          }
+          if (!fileStat.isFile()) continue;
+          const sizeBytes = fileStat.size;
+          usedBytes += sizeBytes;
+          if (targetType === 'pdf') pdfBytes += sizeBytes;
+          else if (targetType === 'page') pageBytes += sizeBytes;
+          else coverBytes += sizeBytes;
+
+          files.push({
+            url: `/api/media/${visibility}/${itemId}/${targetType}/${fileName}`,
+            storagePath: `server:${visibility}/${itemId}/${targetType}/${fileName}`,
+            visibility,
+            itemId,
+            targetType,
+            fileName,
+            sizeBytes,
+            updatedAtMs: fileStat.mtimeMs,
+          });
+        }
+      }
+    }
+  }
+
+  files.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  const remainingBytes = Math.max(0, MAX_VAULT_BYTES - usedBytes);
+  const usagePercent = Math.min(100, Math.round((usedBytes / MAX_VAULT_BYTES) * 1000) / 10);
+
+  return {
+    usedBytes,
+    maxBytes: MAX_VAULT_BYTES,
+    remainingBytes,
+    usagePercent,
+    limitCrossed: usedBytes >= MAX_VAULT_BYTES,
+    fileCount: files.length,
+    breakdown: {
+      pdfBytes,
+      pageBytes,
+      coverBytes,
+    },
+    maxPdfBytes: MAX_PDF_BYTES,
+    maxImageBytes: MAX_IMAGE_BYTES,
+    files,
   };
 }
 
@@ -367,6 +485,50 @@ async function startServer() {
     res.json({ deleted: true });
   });
 
+  // Built-in 1 GB Storage Vault status (Creator-only)
+  app.get('/api/storage/status', async (req: Request, res: Response) => {
+    const uid = await verifyCreatorBearer(req);
+    if (!uid) {
+      res.status(403).json({ error: 'Creator authentication required.' });
+      return;
+    }
+    res.json(scanUploadsVault());
+  });
+
+  // Delete a file from Built-in 1 GB Storage Vault (Creator-only)
+  app.delete(
+    '/api/storage/file',
+    express.json({ limit: '8kb' }),
+    async (req: Request, res: Response) => {
+      const uid = await verifyCreatorBearer(req);
+      if (!uid) {
+        res.status(403).json({ error: 'Creator authentication required.' });
+        return;
+      }
+      const rawPath = String(req.body?.storagePath || req.body?.url || '').trim();
+      let clean = rawPath;
+      if (clean.startsWith('server:')) clean = clean.slice('server:'.length);
+      else if (clean.startsWith('/api/media/')) clean = clean.slice('/api/media/'.length);
+      clean = clean.split('?')[0];
+
+      const parts = clean.split('/').filter(Boolean);
+      if (parts.length !== 4) {
+        res.status(400).json({ error: 'Invalid storage file path.' });
+        return;
+      }
+      const [visibility, itemId, targetType, fileName] = parts;
+      const targetPath = safeResolveUploadPath(visibility, itemId, targetType, fileName);
+      if (!targetPath) {
+        res.status(400).json({ error: 'Invalid storage file path.' });
+        return;
+      }
+      if (fs.existsSync(targetPath)) {
+        fs.rmSync(targetPath, { force: true });
+      }
+      res.json(scanUploadsVault());
+    },
+  );
+
   // Upload endpoint (Creator-authenticated via Firebase ID Token)
   app.post(
     '/api/upload',
@@ -445,6 +607,19 @@ async function startServer() {
         }
       }
 
+      const vaultBefore = scanUploadsVault();
+      if (vaultBefore.usedBytes + body.length > MAX_VAULT_BYTES) {
+        res.status(413).json({
+          error: 'Built-in 1 GB storage vault limit has been crossed. Delete old files to free space.',
+          code: 'STORAGE_LIMIT_EXCEEDED',
+          usedBytes: vaultBefore.usedBytes,
+          maxBytes: MAX_VAULT_BYTES,
+          remainingBytes: vaultBefore.remainingBytes,
+          limitCrossed: true,
+        });
+        return;
+      }
+
       fs.mkdirSync(path.dirname(destPath), { recursive: true });
       fs.writeFileSync(destPath, body);
 
@@ -452,6 +627,8 @@ async function startServer() {
       res.json({
         url: relativePath,
         storagePath: `server:${visibility}/${itemId}/${targetType}/${safeFileName}`,
+        usedBytes: vaultBefore.usedBytes + body.length,
+        maxBytes: MAX_VAULT_BYTES,
       });
     },
   );
@@ -487,7 +664,7 @@ async function startServer() {
         !Number.isInteger(chunkIndex) ||
         !Number.isInteger(totalChunks) ||
         totalChunks < 1 ||
-        totalChunks > 40 ||
+        totalChunks > 50 ||
         chunkIndex < 0 ||
         chunkIndex >= totalChunks
       ) {
@@ -585,10 +762,26 @@ async function startServer() {
           return;
         }
 
+        const vaultBefore = scanUploadsVault();
+        if (vaultBefore.usedBytes + totalBytes > MAX_VAULT_BYTES) {
+          fs.rmSync(destPath, { force: true });
+          res.status(413).json({
+            error: 'Built-in 1 GB storage vault limit has been crossed. Delete old files to free space.',
+            code: 'STORAGE_LIMIT_EXCEEDED',
+            usedBytes: vaultBefore.usedBytes,
+            maxBytes: MAX_VAULT_BYTES,
+            remainingBytes: vaultBefore.remainingBytes,
+            limitCrossed: true,
+          });
+          return;
+        }
+
         const relativePath = `/api/media/${visibility}/${itemId}/${targetType}/${safeFileName}`;
         res.json({
           url: relativePath,
           storagePath: `server:${visibility}/${itemId}/${targetType}/${safeFileName}`,
+          usedBytes: vaultBefore.usedBytes + totalBytes,
+          maxBytes: MAX_VAULT_BYTES,
         });
       } finally {
         fs.rmSync(chunkDir, { recursive: true, force: true });

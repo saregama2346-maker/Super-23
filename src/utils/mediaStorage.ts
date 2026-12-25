@@ -641,4 +641,95 @@ export async function clearCatalogueContentLocal(itemId: string): Promise<void> 
     }
   }
 }
+export interface LocalVaultFileEntry {
+  id: string;
+  storagePath: string;
+  itemId: string;
+  targetType: 'page' | 'cover' | 'pdf' | 'character' | 'archive';
+  fileName: string;
+  sizeBytes: number;
+  createdAt: number;
+}
 
+export interface LocalVaultSummary {
+  usedBytes: number;
+  fileCount: number;
+  breakdown: {
+    pdfBytes: number;
+    pageBytes: number;
+    coverBytes: number;
+  };
+  files: LocalVaultFileEntry[];
+}
+
+export async function getLocalVaultUsage(): Promise<LocalVaultSummary> {
+  const db = await getDB();
+  let usedBytes = 0;
+  let pdfBytes = 0;
+  let pageBytes = 0;
+  let coverBytes = 0;
+  const files: LocalVaultFileEntry[] = [];
+
+  if (db) {
+    try {
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(STORE_MEDIA, 'readonly');
+        const store = tx.objectStore(STORE_MEDIA);
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            const val = cursor.value as StoredMediaRecord;
+            const sizeBytes = val.blob
+              ? val.blob.size
+              : val.dataUrl
+                ? Math.round((val.dataUrl.length * 3) / 4)
+                : 0;
+            usedBytes += sizeBytes;
+            if (val.targetType === 'pdf') pdfBytes += sizeBytes;
+            else if (val.targetType === 'page') pageBytes += sizeBytes;
+            else coverBytes += sizeBytes;
+            files.push({
+              id: val.id,
+              storagePath: val.storagePath,
+              itemId: val.itemId,
+              targetType: val.targetType,
+              fileName: val.fileName,
+              sizeBytes,
+              createdAt: val.createdAt || Date.now(),
+            });
+            cursor.continue();
+          } else {
+            resolve();
+          }
+        };
+        req.onerror = () => resolve();
+      });
+    } catch {
+      // Ignore read errors
+    }
+  }
+
+  files.sort((a, b) => b.createdAt - a.createdAt);
+  return {
+    usedBytes,
+    fileCount: files.length,
+    breakdown: { pdfBytes, pageBytes, coverBytes },
+    files,
+  };
+}
+
+export async function deleteLocalMediaRecord(id: string): Promise<void> {
+  const db = await getDB();
+  if (!db) return;
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_MEDIA, 'readwrite');
+      tx.objectStore(STORE_MEDIA).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  }
+}

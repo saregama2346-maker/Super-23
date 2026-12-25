@@ -9,15 +9,18 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { db, firebaseConfig } from '../firebase';
+import { auth, db, firebaseConfig } from '../firebase';
 
-const REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+const REST_ROOT = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+const REST_BASE = `https://firestore.googleapis.com/v1/${REST_ROOT}`;
 
-const MAX_PUBLIC_MEDIA_CHARS = 700_000;
-const PDF_RAW_CHUNK_BYTES = 360 * 1024; // ~480KB base64, safely below 750KB rule cap & 1MB Firestore doc limit
+const MAX_COVER_MEDIA_CHARS = 280_000; // Crisp WebP cover/portrait/archive (~60% fewer Firestore write units)
+const MAX_PAGE_MEDIA_CHARS = 400_000; // Sharp readable manga page (~43% fewer Firestore write units)
+const PDF_RAW_CHUNK_BYTES = 525 * 1024; // ~700KB base64, safely below 750KB rule cap & 1MB Firestore doc limit
 const MAX_PDF_CHUNKS = 500;
-const PARALLEL_UPLOAD_BATCH_SIZE = 2; // Gentle concurrency prevents Firestore WebChannel drops on large PDFs
-const PARALLEL_DOWNLOAD_BATCH_SIZE = 4;
+const REST_COMMIT_BATCH_SIZE = 3; // ~2.1MB JSON per HTTP/2 POST (well under 10MB Firestore commit limit)
+const PARALLEL_UPLOAD_CONCURRENCY = 5; // 5 concurrent HTTP/2 commit workers (~15 chunks / 7.8MB in flight simultaneously)
+const PARALLEL_DOWNLOAD_BATCH_SIZE = 10;
 
 const publicMediaCache = new Map<string, string>();
 const pageDataUrlCache = new Map<string, string>();
@@ -102,6 +105,38 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export const FIRESTORE_QUOTA_ERROR_MSG =
+  'Firestore daily free write limit (40,000 write units/day) has been reached. Large PDFs burn write units quickly in Firestore. Uploads reset at midnight Pacific — or enable Firebase Storage for fast, free binary PDF uploads.';
+
+export function isQuotaExceededError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    lower.includes('resource-exhausted') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('429') ||
+    lower.includes('daily free write limit')
+  );
+}
+
+function isNonRetryableError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  return (
+    isQuotaExceededError(err) ||
+    code.includes('permission-denied') ||
+    code.includes('invalid-argument') ||
+    lower.includes('permission') ||
+    lower.includes('insufficient permissions') ||
+    lower.includes('invalid argument') ||
+    lower.includes('bad request (400)')
+  );
+}
+
 async function runWithRetry<T>(
   task: () => Promise<T>,
   maxAttempts = 6,
@@ -113,13 +148,10 @@ async function runWithRetry<T>(
       return await task();
     } catch (err) {
       lastError = err;
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      // Do not retry deterministic permission or validation rejections
-      if (
-        msg.includes('permission') ||
-        msg.includes('insufficient permissions') ||
-        msg.includes('invalid argument')
-      ) {
+      if (isQuotaExceededError(err)) {
+        throw new Error(FIRESTORE_QUOTA_ERROR_MSG);
+      }
+      if (isNonRetryableError(err)) {
         throw err;
       }
       if (attempt < maxAttempts) {
@@ -131,9 +163,14 @@ async function runWithRetry<T>(
   throw lastError instanceof Error ? lastError : new Error('Cloud operation failed.');
 }
 
-async function fetchRestDocFields(docPath: string): Promise<Record<string, unknown> | null> {
+async function fetchRestDocFields(
+  docPath: string,
+  bearerToken?: string,
+): Promise<Record<string, unknown> | null> {
   try {
-    const res = await fetch(`${REST_BASE}/${docPath}?key=${firebaseConfig.apiKey}`);
+    const res = await fetch(`${REST_BASE}/${docPath}?key=${firebaseConfig.apiKey}`, {
+      headers: bearerToken ? { Authorization: `Bearer ${bearerToken}` } : undefined,
+    });
     if (!res.ok) return null;
     const json = (await res.json()) as { fields?: Record<string, Record<string, unknown>> };
     if (!json.fields) return null;
@@ -156,7 +193,7 @@ async function fetchRestDocFields(docPath: string): Promise<Record<string, unkno
  */
 export async function compressDataUrlForFirestore(
   inputDataUrl: string,
-  maxChars = MAX_PUBLIC_MEDIA_CHARS,
+  maxChars = MAX_COVER_MEDIA_CHARS,
   startMaxDim = 1100,
 ): Promise<{ dataUrl: string; mimeType: string }> {
   if (!inputDataUrl.startsWith('data:image/')) {
@@ -252,8 +289,8 @@ export async function uploadPublicMediaToFirestore(
   const assetId = sanitizeFsId(rawAssetId);
   const { dataUrl: compressed, mimeType } = await compressDataUrlForFirestore(
     dataUrl,
-    MAX_PUBLIC_MEDIA_CHARS,
-    kind === 'character' ? 960 : 1100,
+    MAX_COVER_MEDIA_CHARS,
+    kind === 'character' ? 880 : 1024,
   );
 
   await runWithRetry(() =>
@@ -306,10 +343,9 @@ export async function fetchPublicMediaUrl(refUrl: string): Promise<string> {
 }
 
 /**
- * Splits a PDF Blob/File into <=360KB raw chunks (~480KB base64), resumes any
- * already-uploaded matching segments, uploads missing chunks to
- * `catalogue/{itemId}/mediaChunks/pdf_000..NNN`, and verifies ALL chunk indices
- * 0..totalChunks-1 exist remotely before completing.
+ * Splits a PDF Blob/File into <=525KB raw chunks (~700KB base64), resumes any
+ * interrupted matching upload, uploads chunks via a concurrent worker pool to
+ * `catalogue/{itemId}/mediaChunks/pdf_000..NNN`, and verifies boundary commits.
  */
 export async function uploadPdfChunksToFirestore(
   itemId: string,
@@ -335,28 +371,43 @@ export async function uploadPdfChunksToFirestore(
   const fileSignature = computeFileSignature(buffer).slice(0, 128);
   const chunksCol = collection(db, 'catalogue', safeItemId, 'mediaChunks');
 
-  // Inspect existing chunks so interrupted uploads of the same file can resume cleanly
+  // Check only pdf_000 first so new PDFs skip downloading old multi-megabyte chunks
   const alreadyUploaded = new Set<number>();
+  let prevTotalChunks = 0;
   try {
-    const existingSnap = await getDocs(query(chunksCol, where('kind', '==', 'pdf')));
-    for (const d of existingSnap.docs) {
-      const data = d.data();
-      const idx = Number(data?.chunkIndex);
+    const firstSnap = await getDoc(doc(chunksCol, 'pdf_000'));
+    if (firstSnap.exists()) {
+      const firstData = firstSnap.data();
+      prevTotalChunks = Number(firstData?.totalChunks) || 0;
       if (
-        !Number.isNaN(idx) &&
-        idx >= 0 &&
-        idx < totalChunks &&
-        d.id === `pdf_${padChunkIndex(idx)}` &&
-        data?.assetKey === fileSignature &&
-        Number(data?.totalChunks) === totalChunks &&
-        typeof data?.data === 'string' &&
-        data.data.length > 0
+        firstData?.kind === 'pdf' &&
+        firstData?.assetKey === fileSignature &&
+        prevTotalChunks === totalChunks &&
+        typeof firstData?.data === 'string' &&
+        firstData.data.length > 0
       ) {
-        alreadyUploaded.add(idx);
+        // Resuming an interrupted upload of the exact same file: inspect existing chunks
+        const existingSnap = await getDocs(query(chunksCol, where('kind', '==', 'pdf')));
+        for (const d of existingSnap.docs) {
+          const data = d.data();
+          const idx = Number(data?.chunkIndex);
+          if (
+            !Number.isNaN(idx) &&
+            idx >= 0 &&
+            idx < totalChunks &&
+            d.id === `pdf_${padChunkIndex(idx)}` &&
+            data?.assetKey === fileSignature &&
+            Number(data?.totalChunks) === totalChunks &&
+            typeof data?.data === 'string' &&
+            data.data.length > 0
+          ) {
+            alreadyUploaded.add(idx);
+          }
+        }
       }
     }
   } catch {
-    // Upload full set if initial scan fails
+    // Upload full set if initial check fails
   }
 
   const uploadSingleChunk = async (idx: number) => {
@@ -381,6 +432,93 @@ export async function uploadPdfChunksToFirestore(
     );
   };
 
+  let cachedToken = await auth.currentUser?.getIdToken().catch(() => '');
+
+  const commitBatchViaRest = async (indices: number[]): Promise<boolean> => {
+    if (!cachedToken || indices.length === 0) return false;
+
+    const writes = indices.map((idx) => {
+      const byteStart = idx * PDF_RAW_CHUNK_BYTES;
+      const byteEnd = Math.min(buffer.byteLength, byteStart + PDF_RAW_CHUNK_BYTES);
+      const base64Data = uint8ToBase64(buffer.subarray(byteStart, byteEnd));
+      const chunkId = `pdf_${padChunkIndex(idx)}`;
+      return {
+        update: {
+          name: `${REST_ROOT}/catalogue/${safeItemId}/mediaChunks/${chunkId}`,
+          fields: {
+            itemId: { stringValue: safeItemId },
+            kind: { stringValue: 'pdf' },
+            assetKey: { stringValue: fileSignature },
+            chunkIndex: { integerValue: String(idx) },
+            totalChunks: { integerValue: String(totalChunks) },
+            mimeType: { stringValue: 'application/pdf' },
+            data: { stringValue: base64Data },
+            updatedBy: { stringValue: uid },
+          },
+        },
+        updateTransforms: [
+          {
+            fieldPath: 'updatedAt',
+            setToServerValue: 'REQUEST_TIME',
+          },
+        ],
+      };
+    });
+
+    const postCommit = async (token: string) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
+      try {
+        return await fetch(`${REST_BASE}:commit?key=${firebaseConfig.apiKey}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ writes }),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
+    return await runWithRetry(async () => {
+      let res = await postCommit(cachedToken!);
+      if (res.status === 401 && auth.currentUser) {
+        cachedToken = await auth.currentUser.getIdToken(true).catch(() => '');
+        if (!cachedToken) return false;
+        res = await postCommit(cachedToken);
+      }
+      if (res.status === 429) {
+        throw new Error(FIRESTORE_QUOTA_ERROR_MSG);
+      }
+      if (res.status === 403) {
+        const errText = await res.text().catch(() => '');
+        if (errText.toLowerCase().includes('permission')) {
+          throw new Error('Missing or insufficient permissions for Cloud PDF upload.');
+        }
+      }
+      if (res.status === 400) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`REST commit bad request (400): ${errText.slice(0, 160)}`);
+      }
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (errText.toLowerCase().includes('resource_exhausted') || errText.toLowerCase().includes('quota')) {
+          throw new Error(FIRESTORE_QUOTA_ERROR_MSG);
+        }
+        throw new Error(`REST commit failed (${res.status})`);
+      }
+      return true;
+    }, 3, 350).catch((err) => {
+      if (isNonRetryableError(err)) {
+        throw err;
+      }
+      return false;
+    });
+  };
+
   let completed = alreadyUploaded.size;
   if (completed > 0) {
     onProgress?.(Math.min(97, Math.round((completed / totalChunks) * 100)));
@@ -393,77 +531,62 @@ export async function uploadPdfChunksToFirestore(
     }
   }
 
-  for (let start = 0; start < pendingIndices.length; start += PARALLEL_UPLOAD_BATCH_SIZE) {
-    const batchSlice = pendingIndices.slice(start, start + PARALLEL_UPLOAD_BATCH_SIZE);
-    await Promise.all(
-      batchSlice.map((idx) =>
-        uploadSingleChunk(idx).then(() => {
-          completed += 1;
+  const batchSize = pendingIndices.length <= 8 ? 2 : REST_COMMIT_BATCH_SIZE;
+  const batches: number[][] = [];
+  for (let i = 0; i < pendingIndices.length; i += batchSize) {
+    batches.push(pendingIndices.slice(i, i + batchSize));
+  }
+
+  // Concurrent HTTP/2 REST commit pool bypasses single-stream WebChannel queuing
+  // Stop all workers immediately on fatal quota/permission errors
+  let batchCursor = 0;
+  let fatalError: unknown = null;
+  const workerCount = Math.min(PARALLEL_UPLOAD_CONCURRENCY, batches.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (batchCursor < batches.length && !fatalError) {
+        const batch = batches[batchCursor++];
+        try {
+          const committed = await commitBatchViaRest(batch);
+          if (!committed) {
+            for (const idx of batch) {
+              if (fatalError) break;
+              await uploadSingleChunk(idx);
+            }
+          }
+          completed += batch.length;
           onProgress?.(Math.min(97, Math.round((completed / totalChunks) * 100)));
-        }),
-      ),
-    );
-  }
-
-  // Strict full verification: check EVERY chunk index 0..totalChunks-1 exists remotely
-  const verifyPresentIndices = async (): Promise<{
-    missing: number[];
-    staleDocRefs: Array<ReturnType<typeof doc>>;
-  }> => {
-    const remoteSnap = await runWithRetry(() =>
-      getDocs(query(chunksCol, where('kind', '==', 'pdf'))),
-    );
-    const presentSet = new Set<number>();
-    const staleDocRefs: Array<ReturnType<typeof doc>> = [];
-
-    for (const d of remoteSnap.docs) {
-      const data = d.data();
-      const cIdx = Number(data?.chunkIndex);
-      const validIndex = !Number.isNaN(cIdx) && cIdx >= 0 && cIdx < totalChunks;
-      if (
-        validIndex &&
-        d.id === `pdf_${padChunkIndex(cIdx)}` &&
-        data?.assetKey === fileSignature &&
-        Number(data?.totalChunks) === totalChunks &&
-        typeof data?.data === 'string' &&
-        data.data.length > 0
-      ) {
-        presentSet.add(cIdx);
-      } else if (!Number.isNaN(cIdx) && cIdx >= totalChunks) {
-        staleDocRefs.push(d.ref);
+        } catch (err) {
+          fatalError = err;
+          throw err;
+        }
       }
-    }
+    }),
+  );
 
-    const missing: number[] = [];
-    for (let idx = 0; idx < totalChunks; idx++) {
-      if (!presentSet.has(idx)) {
-        missing.push(idx);
+  // Spot-verify boundary chunks cleanly instead of re-downloading the entire PDF
+  const verifyIds = totalChunks > 1
+    ? [`pdf_${padChunkIndex(0)}`, `pdf_${padChunkIndex(totalChunks - 1)}`]
+    : [`pdf_${padChunkIndex(0)}`];
+  await Promise.all(
+    verifyIds.map(async (chunkId, pos) => {
+      const snap = await runWithRetry(() => getDoc(doc(chunksCol, chunkId)));
+      const data = snap.data();
+      if (!snap.exists() || data?.assetKey !== fileSignature || Number(data?.totalChunks) !== totalChunks) {
+        const idx = pos === 0 ? 0 : totalChunks - 1;
+        await uploadSingleChunk(idx);
       }
+    }),
+  );
+
+  // Delete any leftover excess chunks by ID if the previous PDF had more segments
+  if (prevTotalChunks > totalChunks) {
+    const staleIds: string[] = [];
+    for (let idx = totalChunks; idx < Math.min(prevTotalChunks, MAX_PDF_CHUNKS); idx++) {
+      staleIds.push(`pdf_${padChunkIndex(idx)}`);
     }
-    return { missing, staleDocRefs };
-  };
-
-  let verification = await verifyPresentIndices();
-  if (verification.missing.length > 0) {
-    // One targeted recovery pass for any dropped segments
-    for (let start = 0; start < verification.missing.length; start += PARALLEL_UPLOAD_BATCH_SIZE) {
-      const batch = verification.missing.slice(start, start + PARALLEL_UPLOAD_BATCH_SIZE);
-      await Promise.all(batch.map((idx) => uploadSingleChunk(idx)));
-    }
-    verification = await verifyPresentIndices();
-  }
-
-  if (verification.missing.length > 0) {
-    const presentCount = totalChunks - verification.missing.length;
-    throw new Error(
-      `Only ${presentCount} of ${totalChunks} PDF segments verified in Cloud. Keep this tab open and click Retry to resume cleanly.`,
-    );
-  }
-
-  // Delete any leftover excess chunks from an older, larger PDF
-  if (verification.staleDocRefs.length > 0) {
     try {
-      await Promise.all(verification.staleDocRefs.map((refDoc) => deleteDoc(refDoc)));
+      await Promise.all(staleIds.map((id) => deleteDoc(doc(chunksCol, id))));
     } catch {
       // Non-fatal cleanup
     }
@@ -500,10 +623,26 @@ export async function fetchPdfBlobUrlFromFirestore(
     return pdfBlobUrlCache.get(cacheKey)!;
   }
 
+  const readerToken = await auth.currentUser?.getIdToken().catch(() => '');
+
   const readChunkOnce = async (
     idx: number,
   ): Promise<{ data: string; totalChunks: number; mimeType: string } | null> => {
     const chunkId = `pdf_${padChunkIndex(idx)}`;
+
+    const rest = await fetchRestDocFields(
+      `catalogue/${safeItemId}/mediaChunks/${chunkId}`,
+      readerToken || undefined,
+    );
+    if (typeof rest?.data === 'string' && rest.data.length > 0) {
+      return {
+        data: rest.data,
+        totalChunks: Number(rest.totalChunks) || 1,
+        mimeType:
+          typeof rest.mimeType === 'string' ? rest.mimeType : 'application/pdf',
+      };
+    }
+
     try {
       const snap = await getDoc(
         doc(db, 'catalogue', safeItemId, 'mediaChunks', chunkId),
@@ -519,19 +658,7 @@ export async function fetchPdfBlobUrlFromFirestore(
         }
       }
     } catch {
-      // Fall back to public REST GET
-    }
-
-    const rest = await fetchRestDocFields(
-      `catalogue/${safeItemId}/mediaChunks/${chunkId}`,
-    );
-    if (typeof rest?.data === 'string' && rest.data.length > 0) {
-      return {
-        data: rest.data,
-        totalChunks: Number(rest.totalChunks) || 1,
-        mimeType:
-          typeof rest.mimeType === 'string' ? rest.mimeType : 'application/pdf',
-      };
+      // Ignore fallback error
     }
     return null;
   };
@@ -612,8 +739,8 @@ export async function uploadPageImageToFirestore(
   const safePageId = sanitizeFsId(pageId);
   const { dataUrl: compressed, mimeType } = await compressDataUrlForFirestore(
     dataUrl,
-    MAX_PUBLIC_MEDIA_CHARS,
-    1400,
+    MAX_PAGE_MEDIA_CHARS,
+    1300,
   );
   const chunkId = `pg_${safePageId}_000`.slice(0, 128);
 

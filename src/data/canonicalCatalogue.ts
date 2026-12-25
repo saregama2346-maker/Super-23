@@ -15,6 +15,7 @@ import coverArc2Artwork from '../assets/images/cover_arc2_black_market_179758532
 import coverArc3Artwork from '../assets/images/cover_arc3_false_history_1797585321449.jpg';
 import sampleMangaPage from '../assets/images/manga_sample_page_1_1797585320841.jpg';
 import archiveDossierArtwork from '../assets/images/archive_mnemosyne_visual_1797585321188.jpg';
+import vol01OfficialCover from '../assets/images/vol_01_official_cover.jpg';
 
 import portraitAditya from '../assets/characters/aditya.jpg';
 import portraitAman from '../assets/characters/aman.jpg';
@@ -32,6 +33,10 @@ export const COVER_ARC2_ARTWORK = coverArc2Artwork;
 export const COVER_ARC3_ARTWORK = coverArc3Artwork;
 export const SAMPLE_MANGA_PAGE = sampleMangaPage;
 export const ARCHIVE_DOSSIER_ARTWORK = archiveDossierArtwork;
+
+export const VOL1_OFFICIAL_COVER_URL = vol01OfficialCover;
+export const VOL1_OFFICIAL_PDF_URL =
+  '/assets/aistudio/The_x5f_Memory_x5f_Thief_x5f_Vol1_x5f_Complete_x5f_Final_x5f_45__3__99d3a372.pdf';
 
 export const LOCKED_MEMORY_MESSAGE =
   'THIS MEMORY IS NOT YET AVAILABLE. Access to this content has not been granted by the creator.';
@@ -126,7 +131,7 @@ export const MAIN_ARCS: ArcDefinition[] = [
 ];
 
 function coverForArc(arcNumber: number, volumeNumber: number): string {
-  if (volumeNumber === 1) return COVER_ARC1_ARTWORK;
+  if (volumeNumber === 1) return VOL1_OFFICIAL_COVER_URL;
   if (arcNumber === 2) return COVER_ARC2_ARTWORK;
   if (arcNumber === 3) return COVER_ARC3_ARTWORK;
   return '';
@@ -148,15 +153,16 @@ export function buildCanonicalCatalogue(createdBy = 'system-catalog'): Catalogue
         title: vol.title,
         subtitle: `Volume ${padded} · ${arc.arcTitle}`,
         description: isVol1
-          ? 'Sample opening volume preview enabled for reader demonstration. Replace with official synopsis and uploaded manga pages in the Creator Studio.'
+          ? 'A city remembers everything — except the people it has erased. Aditya awakens inside a restricted laboratory, uncovering Project Mnemosyne, a vault beneath the facility, and a voice calling him by a name he has never heard: Aman.'
           : 'Official synopsis and manuscript pages have not yet been released by the creator.',
         status: isVol1 ? 'AVAILABLE' : vol.number <= 3 ? 'COMING SOON' : 'LOCKED',
         isPublished: true,
-        isSample: isVol1,
+        isSample: false,
         coverUrl: coverForArc(arc.arcNumber, vol.number),
-        releaseDate: isVol1 ? 'Sample Preview' : 'TBA',
-        pageCount: isVol1 ? 1 : 0,
-        hasPdf: false,
+        releaseDate: isVol1 ? 'Official Release' : 'TBA',
+        pageCount: isVol1 ? 45 : 0,
+        hasPdf: isVol1,
+        authorName: isVol1 ? 'Daksh Sharma' : undefined,
         createdBy,
       });
     }
@@ -259,19 +265,10 @@ export function buildCanonicalCatalogue(createdBy = 'system-catalog'): Catalogue
 
 export const SAMPLE_VOL1_CONTENT: CatalogueContent = {
   itemId: 'vol-01',
-  pages: [
-    {
-      id: 'sample-page-1',
-      index: 0,
-      url: SAMPLE_MANGA_PAGE,
-      storagePath: '',
-      label: 'Sample Preview Plate 01 (Unpublished Manuscript Placeholder)',
-    },
-  ],
-  pdfUrl: '',
-  pdfStoragePath: '',
-  sampleNotice:
-    'SAMPLE PREVIEW: This demonstration plate illustrates the right-to-left reader. Official Volume 01 pages will appear here once uploaded by the creator.',
+  pages: [],
+  pdfUrl: VOL1_OFFICIAL_PDF_URL,
+  pdfStoragePath: 'bundled:vol-01-official-45p.pdf',
+  sampleNotice: '',
   updatedBy: 'system-catalog',
 };
 

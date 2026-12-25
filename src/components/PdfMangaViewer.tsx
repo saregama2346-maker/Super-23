@@ -91,7 +91,7 @@ async function fetchPdfBytesChunked(
   assertNotHtmlResponse(probeRes);
 
   const contentRange = probeRes.headers.get('Content-Range');
-  const match = contentRange?.match(/bytes\s+\d+-\d+\/(\d+)/i);
+  const match = contentRange?.match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
 
   if (probeRes.status === 200 || !match) {
     // Small response or server returned full body directly
@@ -100,11 +100,20 @@ async function fetchPdfBytesChunked(
     return buf;
   }
 
-  const totalBytes = Number(match[1]);
+  const probeStart = Number(match[1]);
+  const probeEnd = Number(match[2]);
+  const totalBytes = Number(match[3]);
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
     const buf = new Uint8Array(await probeRes.arrayBuffer());
     onProgress(100);
     return buf;
+  }
+
+  // If server returned the full PDF body in the probe response, use it immediately without re-downloading
+  if (probeStart === 0 && probeEnd >= totalBytes - 1) {
+    const fullBuf = new Uint8Array(await probeRes.arrayBuffer());
+    onProgress(100);
+    return fullBuf;
   }
 
   // Drain the 1-byte probe body so socket can be reused cleanly
@@ -129,8 +138,16 @@ async function fetchPdfBytesChunked(
     if (chunkBuf.length === 0) {
       throw new Error('Unexpected empty PDF segment.');
     }
-    assembled.set(chunkBuf, offset);
-    offset += chunkBuf.length;
+    if (offset === 0 && chunkBuf.length === totalBytes) {
+      onProgress(100);
+      return chunkBuf;
+    }
+    const slice =
+      chunkBuf.length > totalBytes - offset
+        ? chunkBuf.subarray(0, totalBytes - offset)
+        : chunkBuf;
+    assembled.set(slice, offset);
+    offset += slice.length;
     onProgress(Math.min(100, Math.round((offset / totalBytes) * 100)));
   }
 

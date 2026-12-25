@@ -313,6 +313,110 @@
   }
 }
 
+/* Realistic Noir-Manga Opening (BrandIntroSplash) */
+@keyframes tmtNoirDrift {
+  0% {
+    transform: scale(1.06) translate3d(-0.6%, -0.8%, 0);
+  }
+  100% {
+    transform: scale(1.13) translate3d(0.6%, 0.6%, 0);
+  }
+}
+
+@keyframes tmtNoirFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tmtNoirStamp {
+  0% {
+    opacity: 0;
+    transform: scale(1.22) rotate(-1.5deg);
+  }
+  55% {
+    opacity: 0.95;
+    transform: scale(0.98) rotate(-1.5deg);
+  }
+  100% {
+    opacity: 0.9;
+    transform: scale(1) rotate(-1.5deg);
+  }
+}
+
+@keyframes tmtRedactStrike {
+  0% {
+    transform: scaleX(0);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+@keyframes tmtNoirTitleSettle {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+    text-shadow: -2px 0 rgba(185, 28, 28, 0.55), 2px 0 rgba(244, 241, 234, 0.25);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(-1px, 0, 0);
+    text-shadow: -1.5px 0 rgba(185, 28, 28, 0.45), 1.5px 0 rgba(244, 241, 234, 0.18);
+  }
+  55% {
+    transform: translate3d(1px, 0, 0);
+    text-shadow: 0.8px 0 rgba(185, 28, 28, 0.2), -0.8px 0 rgba(244, 241, 234, 0.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    text-shadow: 0 2px 24px rgba(0, 0, 0, 0.7);
+  }
+}
+
+@keyframes tmtFilmGrainShift {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-1.5%, 1%); }
+  40% { transform: translate(1%, -1.5%); }
+  60% { transform: translate(-1%, -0.5%); }
+  80% { transform: translate(1.2%, 1.2%); }
+}
+
+.tmt-noir-drift {
+  animation: tmtNoirDrift 6.5s ease-out forwards;
+}
+
+.tmt-noir-fade-up {
+  animation: tmtNoirFadeUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.tmt-noir-stamp {
+  animation: tmtNoirStamp 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.tmt-redact-strike {
+  transform-origin: left center;
+  animation: tmtRedactStrike 0.48s cubic-bezier(0.7, 0, 0.3, 1) forwards;
+}
+
+.tmt-noir-title {
+  animation: tmtNoirTitleSettle 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.tmt-film-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+  background-size: 220px 220px;
+  animation: tmtFilmGrainShift 0.6s steps(4) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

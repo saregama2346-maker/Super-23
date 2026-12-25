@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import {
   getRedirectResult,
+  GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
@@ -30,6 +31,7 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  authPersistenceReady,
   CREATOR_BOOTSTRAP_EMAIL,
   db,
   firebaseConfig,
@@ -47,6 +49,8 @@ import {
   SAMPLE_CHARACTERS,
   SAMPLE_POLLS,
   SAMPLE_VOL1_CONTENT,
+  VOL1_OFFICIAL_COVER_URL,
+  VOL1_OFFICIAL_PDF_URL,
 } from '../data/canonicalCatalogue';
 import {
   applyCollectionOverrides,
@@ -326,49 +330,91 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   useEffect(() => {
-    const savedPassAuth = localStorage.getItem('tmt_creator_pass_auth') === 'true';
-    if (savedPassAuth) {
-      setUser(CREATOR_MOCK_USER);
-      setIsCreator(true);
-    }
+    let cancelled = false;
+    let settled = false;
+    let unsubscribeAuth: (() => void) | null = null;
 
-    const fallbackTimer = setTimeout(() => {
-      setAuthReady(true);
-    }, 1500);
-
-    // Handle returning Google OAuth redirect flows (common on Android/iOS mobile)
-    void getRedirectResult(auth).catch(() => undefined);
-
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      if (nextUser) {
-        const cloudAdmin = await resolveCloudAdminStatus(nextUser);
-        if (cloudAdmin) {
-          localStorage.removeItem('tmt_creator_pass_auth');
-          setUser(nextUser);
-          setIsCreator(true);
-          clearTimeout(fallbackTimer);
-          setAuthReady(true);
-          return;
-        }
-      }
-
+    const applyLocalFallbackIfEnabled = () => {
+      if (cancelled) return;
       if (localStorage.getItem('tmt_creator_pass_auth') === 'true') {
         setUser(CREATOR_MOCK_USER);
         setIsCreator(true);
-        clearTimeout(fallbackTimer);
-        setAuthReady(true);
-        return;
+      } else {
+        setUser(null);
+        setIsCreator(false);
       }
-
-      setUser(nextUser);
-      setIsCreator(false);
-      clearTimeout(fallbackTimer);
       setAuthReady(true);
-    });
+    };
+
+    const fallbackTimer = setTimeout(() => {
+      if (!settled && !cancelled) {
+        applyLocalFallbackIfEnabled();
+      }
+    }, 6000);
+
+    const applyAuthorizedUser = (authorizedUser: User) => {
+      if (cancelled) return;
+      localStorage.removeItem('tmt_creator_pass_auth');
+      settled = true;
+      clearTimeout(fallbackTimer);
+      setUser(authorizedUser);
+      setIsCreator(true);
+      setAuthReady(true);
+    };
+
+    const bootstrapAuth = async () => {
+      await authPersistenceReady;
+      if (cancelled) return;
+
+      // Subscribe immediately so already-signed-in Cloud sessions restore in <100ms
+      // without ever being blocked behind a slow iframe getRedirectResult() call.
+      unsubscribeAuth = onAuthStateChanged(auth, async (nextUser) => {
+        if (cancelled) return;
+
+        if (nextUser) {
+          const cloudAdmin = await resolveCloudAdminStatus(nextUser);
+          if (cloudAdmin && !cancelled) {
+            applyAuthorizedUser(nextUser);
+            return;
+          }
+        }
+
+        settled = true;
+        clearTimeout(fallbackTimer);
+
+        if (localStorage.getItem('tmt_creator_pass_auth') === 'true') {
+          setUser(CREATOR_MOCK_USER);
+          setIsCreator(true);
+          setAuthReady(true);
+          return;
+        }
+
+        setUser(nextUser);
+        setIsCreator(false);
+        setAuthReady(true);
+      });
+
+      // Handle returning Google OAuth redirect flows concurrently in the background
+      void getRedirectResult(auth)
+        .then(async (redirectCred) => {
+          if (redirectCred?.user && !cancelled) {
+            const cloudAdmin = await resolveCloudAdminStatus(redirectCred.user);
+            if (cloudAdmin && !cancelled) {
+              applyAuthorizedUser(redirectCred.user);
+            }
+          }
+        })
+        .catch(() => {
+          // Ignore transient redirect errors; onAuthStateChanged handles active session
+        });
+    };
+
+    void bootstrapAuth();
 
     return () => {
+      cancelled = true;
       clearTimeout(fallbackTimer);
-      unsubscribe();
+      unsubscribeAuth?.();
     };
   }, []);
 
@@ -411,27 +457,63 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
 
       const sanitized = await Promise.all(
         finalList.map(async (item) => {
-          if (!item.coverUrl) return item;
-          if (item.coverUrl.startsWith('fsmedia:')) {
-            const resolved = await fetchPublicMediaUrl(item.coverUrl);
+          let current = item;
+
+          // Ensure official bundled Volume 1 (45-page PDF + cover) isn't masked by stale sample Firestore metadata
+          if (current.id === 'vol-01') {
+            const isStalePlaceholder =
+              current.isSample ||
+              current.releaseDate === 'Sample Preview' ||
+              !current.hasPdf ||
+              (current.pageCount || 0) < 45;
+            if (isStalePlaceholder) {
+              current = {
+                ...current,
+                status: current.status === 'DRAFT' || current.status === 'PRIVATE' ? current.status : 'AVAILABLE',
+                isPublished: true,
+                isSample: false,
+                hasPdf: true,
+                pageCount: Math.max(current.pageCount || 0, 45),
+                releaseDate:
+                  !current.releaseDate || current.releaseDate === 'Sample Preview'
+                    ? 'Official Release'
+                    : current.releaseDate,
+                description:
+                  !current.description || current.description.includes('Sample opening volume preview')
+                    ? canonicalMap.get('vol-01')?.description || current.description
+                    : current.description,
+                authorName:
+                  !current.authorName || current.authorName.includes('[Creator Pen Name')
+                    ? 'Daksh Sharma'
+                    : current.authorName,
+                coverUrl: VOL1_OFFICIAL_COVER_URL,
+              };
+            } else if (!current.coverUrl) {
+              current = { ...current, coverUrl: VOL1_OFFICIAL_COVER_URL };
+            }
+          }
+
+          if (!current.coverUrl) return current;
+          if (current.coverUrl.startsWith('fsmedia:')) {
+            const resolved = await fetchPublicMediaUrl(current.coverUrl);
             return {
-              ...item,
-              coverUrl: resolved || canonicalMap.get(item.id)?.coverUrl || '',
+              ...current,
+              coverUrl: resolved || canonicalMap.get(current.id)?.coverUrl || '',
             };
           }
           if (
-            item.coverUrl.startsWith('/src/assets/') ||
-            item.coverUrl.startsWith('/api/media/')
+            current.coverUrl.startsWith('/src/assets/') ||
+            current.coverUrl.startsWith('/api/media/')
           ) {
-            const alive = await isMediaUrlReachable(item.coverUrl);
+            const alive = await isMediaUrlReachable(current.coverUrl);
             if (!alive) {
               return {
-                ...item,
-                coverUrl: canonicalMap.get(item.id)?.coverUrl || '',
+                ...current,
+                coverUrl: canonicalMap.get(current.id)?.coverUrl || '',
               };
             }
           }
-          return item;
+          return current;
         }),
       );
 
@@ -888,46 +970,68 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
   ]);
 
   const signInWithGoogle = useCallback(async () => {
-    let cred;
-    try {
-      cred = await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      const msg = err instanceof Error ? err.message : '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        await signInWithRedirect(auth, googleProvider);
-        return;
-      }
-      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        const host =
-          typeof window !== 'undefined'
-            ? window.location.hostname
-            : 'memoryverse-umber.vercel.app';
-        throw new Error(
-          `Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains to enable Cloud Publishing on this domain.`,
-        );
-      }
-      throw err;
-    }
+    await authPersistenceReady;
 
-    const signedUser = cred.user;
-    const isAuthorizedAdmin = await resolveCloudAdminStatus(signedUser);
+    const runPopupOrRedirect = async (provider: GoogleAuthProvider) => {
+      try {
+        return await signInWithPopup(auth, provider);
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        const msg = err instanceof Error ? err.message : '';
+        if (
+          code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment'
+        ) {
+          await signInWithRedirect(auth, provider);
+          return null;
+        }
+        if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+          const host =
+            typeof window !== 'undefined'
+              ? window.location.hostname
+              : 'memoryverse-umber.vercel.app';
+          throw new Error(
+            `Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains to enable Cloud Publishing on this domain.`,
+          );
+        }
+        throw err;
+      }
+    };
+
+    let cred = await runPopupOrRedirect(googleProvider);
+    if (!cred) return; // Redirect flow initiated
+
+    let signedUser = cred.user;
+    let isAuthorizedAdmin = await resolveCloudAdminStatus(signedUser);
+
+    if (!isAuthorizedAdmin) {
+      // Allow choosing the authorized creator Google account if Chrome auto-selected another Gmail
+      const pickerProvider = new GoogleAuthProvider();
+      pickerProvider.setCustomParameters({ prompt: 'select_account' });
+      try {
+        cred = await runPopupOrRedirect(pickerProvider);
+        if (!cred) return;
+        signedUser = cred.user;
+        isAuthorizedAdmin = await resolveCloudAdminStatus(signedUser);
+      } catch {
+        // User cancelled or closed the account picker; report rejection below
+      }
+    }
 
     if (isAuthorizedAdmin) {
       localStorage.removeItem('tmt_creator_pass_auth');
       setUser(signedUser);
       setIsCreator(true);
       setAuthReady(true);
-    } else if (localStorage.getItem('tmt_creator_pass_auth') === 'true') {
-      throw new Error(
-        'This account does not have cloud publishing permission. Sign in with the authorized creator account.',
-      );
     } else {
-      setUser(signedUser);
-      setIsCreator(false);
+      if (localStorage.getItem('tmt_creator_pass_auth') !== 'true') {
+        setUser(null);
+        setIsCreator(false);
+        await signOut(auth).catch(() => undefined);
+      }
+      throw new Error(
+        `Signed in as ${signedUser.email || 'another account'}, which does not have Cloud Publishing permission. Please sign in with ${CREATOR_BOOTSTRAP_EMAIL}.`,
+      );
     }
   }, []);
 
@@ -941,9 +1045,20 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
       const isMatch = trimmed.toLowerCase() === DEFAULT_CREATOR_PASSWORD;
 
       if (isMatch) {
+        await authPersistenceReady;
+        const currentFirebaseUser = auth.currentUser;
+        if (currentFirebaseUser && (await resolveCloudAdminStatus(currentFirebaseUser))) {
+          localStorage.removeItem('tmt_creator_pass_auth');
+          setUser(currentFirebaseUser);
+          setIsCreator(true);
+          setAuthReady(true);
+          return { success: true };
+        }
+
         localStorage.setItem('tmt_creator_pass_auth', 'true');
         setUser(CREATOR_MOCK_USER);
         setIsCreator(true);
+        setAuthReady(true);
         return { success: true };
       }
 
@@ -1094,12 +1209,38 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
         }
 
         if (remote) {
+          // If vol-01 points to an old ephemeral /api/media/ upload that is no longer reachable,
+          // serve the official bundled 45-page PDF cleanly instead of showing a 404.
+          if (
+            item.id === 'vol-01' &&
+            remote.pdfUrl &&
+            remote.pdfUrl.startsWith('/api/media/')
+          ) {
+            const alive = await isMediaUrlReachable(remote.pdfUrl);
+            if (!alive) {
+              return {
+                locked: false,
+                content: SAMPLE_VOL1_CONTENT,
+              };
+            }
+          }
+
           const { resolved, pdfLoadError } = await resolveContentMedia(remote);
           if (resolved.pages.length > 0 || resolved.pdfUrl) {
             return {
               locked: false,
               content: resolved,
               pdfLoadError,
+            };
+          }
+
+          if (item.id === 'vol-01') {
+            return {
+              locked: false,
+              content: {
+                ...SAMPLE_VOL1_CONTENT,
+                pdfUrl: VOL1_OFFICIAL_PDF_URL,
+              },
             };
           }
 
@@ -1111,13 +1252,6 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
                 ...resolved,
                 sampleNotice: pdfLoadError,
               },
-            };
-          }
-
-          if (item.id === 'vol-01' && !item.hasPdf) {
-            return {
-              locked: false,
-              content: SAMPLE_VOL1_CONTENT,
             };
           }
 
@@ -1134,7 +1268,7 @@ export const UniverseProvider: React.FC<{ children: React.ReactNode }> = ({
           };
         }
 
-        if (item.id === 'vol-01' && !item.hasPdf) {
+        if (item.id === 'vol-01') {
           return {
             locked: false,
             content: SAMPLE_VOL1_CONTENT,
